@@ -182,7 +182,7 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
           </div>
         </div>
         {user && (
-          <a className="side-card side-user" href="#me">
+          <a className="side-card side-user" href="/me">
             <Avatar url={user.avatar} name={user.nickname} size={46} />
             <span className="side-user-meta">
               <strong>{user.nickname}</strong>
@@ -333,7 +333,7 @@ export function SiteDrawer({ open, onClose, site, user, theme, onToggleTheme, on
         <div className="drawer-foot">
           {user ? (
             <div className="drawer-user-row">
-              <a className="drawer-user-link" href="#me" onClick={onClose} aria-label="进入用户中心">
+              <a className="drawer-user-link" href="/me" onClick={onClose} aria-label="进入用户中心">
                 <Avatar url={user.avatar} name={user.nickname} size={40} />
                 <span className="drawer-user-meta">
                   <strong>{user.nickname}</strong>
@@ -378,7 +378,7 @@ export function NoteDetail({ noteId, user, site, onBack, onEdit, onDeleted, focu
       <div className="note-meta-line muted">
         <span className="note-meta-top">
           {note.author ? (
-            <a href={`#user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
+            <a href={`/user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
               <strong>{note.author.nickname}</strong>
             </a>
           ) : (

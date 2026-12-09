@@ -748,14 +748,14 @@ export function NoteCard({ note, onOpen, onComment, onTag }: {
     <article className="note-card">
       <header>
         {note.author && (
-          <a href={`#user/${note.author.username}`} className="note-author-link" onClick={(e) => e.stopPropagation()} title={`查看 ${note.author.nickname} 的主页`}>
+          <a href={`/user/${note.author.username}`} className="note-author-link" onClick={(e) => e.stopPropagation()} title={`查看 ${note.author.nickname} 的主页`}>
             <Avatar url={note.author.avatar} name={note.author.nickname} size={34} />
           </a>
         )}
         <div className="note-meta">
           <span className="note-meta-top">
             {note.author ? (
-              <a href={`#user/${note.author.username}`} className="note-author-link" onClick={(e) => e.stopPropagation()} title={`查看 ${note.author.nickname} 的主页`}>
+              <a href={`/user/${note.author.username}`} className="note-author-link" onClick={(e) => e.stopPropagation()} title={`查看 ${note.author.nickname} 的主页`}>
                 <strong>{note.author.nickname}</strong>
               </a>
             ) : (

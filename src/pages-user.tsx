@@ -6,7 +6,7 @@ interface ProfileUser {
   id: number; username: string; nickname: string; avatar: string; signature: string; createdAt: number;
 }
 
-// 公开用户主页（#user/:username）：用户信息 + 该用户公开笔记列表
+// 公开用户主页（/user/:username）：用户信息 + 该用户公开笔记列表
 export function UserProfilePage({ username, site, onOpenNote, onComment, onTag }: {
   username: string; site: SiteInfo; onOpenNote: (n: NoteInfo) => void; onComment: (n: NoteInfo) => void; onTag?: (t: string) => void;
 }) {

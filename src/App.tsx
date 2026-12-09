@@ -64,9 +64,38 @@ function clearHomeScroll() {
   homeScrollMem = null;
   try { sessionStorage.removeItem(HOME_SCROLL_KEY); } catch { /* ignore */ }
 }
-function hashIsHome(h: string): boolean {
-  return !/^#note\/\d+$/.test(h) && h !== "#edit" && !/^#edit\/\d+$/.test(h) && !h.startsWith("#me") && !h.startsWith("#admin") && !/^#user\/[\w.-]+$/.test(h);
+function pathIsHome(p: string): boolean {
+  return !/^\/note\/\d+$/.test(p) && p !== "/edit" && !/^\/edit\/\d+$/.test(p) && !p.startsWith("/me") && !p.startsWith("/admin") && !/^\/user\/[\w.-]+$/.test(p);
 }
+
+// 旧哈希路由兼容：首次加载时把挂在根路径下的旧地址（#note/123、#me、#admin 等）
+// 一次性换成干净路径（replace，不进历史；查询串保留）。只认下面这些旧路由，
+// 其它 hash 不动；已是 /s/、/n/ 等真实路径时也不动。
+function redirectLegacyHash(): void {
+  if (typeof location === "undefined") return;
+  if (location.pathname !== "/") return;
+  const h = location.hash;
+  if (!h) return;
+  const m = h.match(/^#\/?(.*)$/);
+  if (!m) return;
+  const path = m[1];
+  const ok =
+    path === "" ||
+    /^note\/\d+$/.test(path) ||
+    path === "edit" ||
+    /^edit\/\d+$/.test(path) ||
+    path === "me" ||
+    path === "me/notes" ||
+    path === "me/accounts" ||
+    path === "me/security" ||
+    path === "admin" ||
+    path === "dm" ||
+    /^dm\/\d+$/.test(path) ||
+    /^user\/[\w.-]+$/.test(path);
+  if (!ok) return;
+  history.replaceState(null, "", `/${path}${location.search}`);
+}
+redirectLegacyHash();
 
 export default function App() {
   const { theme, toggle } = useTheme();
@@ -81,7 +110,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const [dmUnread, setDmUnread] = useState(0);
-  const [route, setRoute] = useState(location.hash);
+  const [route, setRoute] = useState(location.pathname);
   const [editNote, setEditNote] = useState<NoteInfo | null>(null);
   const [editLoaded, setEditLoaded] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -94,7 +123,7 @@ export default function App() {
   const setTagFilterf = (t: string) => { setTagFilter(t); clearHomeScroll(); window.scrollTo(0, 0); };
   const setDateFilterf = (d: string) => { setDateFilter(d); clearHomeScroll(); window.scrollTo(0, 0); };
   // 返回首页时的滚动恢复：路由切换处设置，HomePage 列表渲染后通过 onListSettled 消费
-  const isHomeRef = useRef(hashIsHome(location.hash));
+  const isHomeRef = useRef(pathIsHome(location.pathname));
   const filterKeyRef = useRef("");
   const pendingRestoreRef = useRef<number | null>(null);
   filterKeyRef.current = `${tagFilter}|${q}|${dateFilter}`;
@@ -159,31 +188,37 @@ export default function App() {
     refreshUser();
     // OAuth 回调带回的消息/成功标记
     const params = new URLSearchParams(location.search);
-    if (params.get("oauth") === "ok") { history.replaceState(null, "", location.pathname + location.hash); refreshUser(); }
-    if (params.get("oauth_msg")) { alert(params.get("oauth_msg")); history.replaceState(null, "", location.pathname + location.hash); }
+    if (params.get("oauth") === "ok") { history.replaceState(null, "", location.pathname); refreshUser(); }
+    if (params.get("oauth_msg")) { alert(params.get("oauth_msg")); history.replaceState(null, "", location.pathname); }
   }, [refreshUser]);
 
-  useEffect(() => {
-    const onHash = () => {
-      const h = location.hash;
-      // 离开首页：按当前筛选 key 存档滚动位置；浏览器前进/后退同样走这里
-      if (isHomeRef.current) saveHomeScroll(filterKeyRef.current, window.scrollY);
-      setRoute(h); setMenuOpen(false); setDrawerOpen(false); setSearchOpen(false);
-      const nowHome = hashIsHome(h);
-      isHomeRef.current = nowHome;
-      if (nowHome) {
-        const y = readHomeScroll(filterKeyRef.current);
-        pendingRestoreRef.current = y;
-        // 有存档则等 HomePage 列表渲染后恢复；无存档回顶部
-        if (y == null) window.scrollTo(0, 0);
-      } else {
-        pendingRestoreRef.current = null;
-        window.scrollTo(0, 0);
-      }
-    };
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+  // 无刷新切页（History API）：离开首页时按当前筛选 key 存档滚动位置；
+  // 改地址、同步路由、关菜单/抽屉/搜索条；回首页按存档恢复滚动，否则回顶部。
+  // go(path) 是主动跳转（pushState）；浏览器前进/后退走 popstate，不 push。
+  const navigateTo = useCallback((p: string, push: boolean) => {
+    // 离开首页：按当前筛选 key 存档滚动位置；浏览器前进/后退同样走这里
+    if (isHomeRef.current) saveHomeScroll(filterKeyRef.current, window.scrollY);
+    if (push) history.pushState(null, "", p);
+    setRoute(p); setMenuOpen(false); setDrawerOpen(false); setSearchOpen(false);
+    const nowHome = pathIsHome(p);
+    isHomeRef.current = nowHome;
+    if (nowHome) {
+      const y = readHomeScroll(filterKeyRef.current);
+      pendingRestoreRef.current = y;
+      // 有存档则等 HomePage 列表渲染后恢复；无存档回顶部
+      if (y == null) window.scrollTo(0, 0);
+    } else {
+      pendingRestoreRef.current = null;
+      window.scrollTo(0, 0);
+    }
   }, []);
+  const go = useCallback((p: string) => navigateTo(p, true), [navigateTo]);
+
+  useEffect(() => {
+    const onPop = () => navigateTo(location.pathname, false);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [navigateTo]);
 
   // 搜索条展开时自动聚焦；Esc 收起（过滤词保留，图标亮起表示仍在过滤）
   useEffect(() => {
@@ -209,54 +244,53 @@ export default function App() {
     };
   }, [menuOpen]);
 
-  const go = (h: string) => { location.hash = h; };
-  const openNote = (n: NoteInfo) => go(`#note/${n.id}`);
+  const openNote = (n: NoteInfo) => go(`/note/${n.id}`);
   const openEdit = (n: NoteInfo | null) => {
     if (!user) { setAuthOpen(true); return; }
     setEditNote(n); setEditLoaded(true);
-    go(n ? `#edit/${n.id}` : "#edit");
+    go(n ? `/edit/${n.id}` : "/edit");
   };
 
-  // 直接通过 #edit/<id> 进入时拉取笔记
+  // 直接通过 /edit/<id> 进入时拉取笔记
   useEffect(() => {
-    const m = route.match(/^#edit\/(\d+)$/);
+    const m = route.match(/^\/edit\/(\d+)$/);
     if (m && (!editNote || editNote.id !== Number(m[1]))) {
       setEditLoaded(false);
       api.get<{ note: NoteInfo }>(`/api/notes/${m[1]}`)
         .then((d) => { setEditNote(d.note); setEditLoaded(true); })
         .catch(() => { setEditNote(null); setEditLoaded(true); });
     }
-    if (route === "#edit") { setEditNote(null); setEditLoaded(true); }
+    if (route === "/edit") { setEditNote(null); setEditLoaded(true); }
   }, [route]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const logout = async () => {
     await api.post("/api/auth/logout").catch(() => undefined);
-    setUser(null); go("#");
+    setUser(null); go("/");
   };
 
-  const noteId = route.match(/^#note\/(\d+)$/)?.[1];
-  const isEdit = route === "#edit" || /^#edit\/\d+$/.test(route);
-  const isMe = route.startsWith("#me");
-  const isAdmin = route.startsWith("#admin");
-  const isDm = route === "#dm" || route.startsWith("#dm/");
-  const userMatch = route.match(/^#user\/([\w.-]+)$/);
+  const noteId = route.match(/^\/note\/(\d+)$/)?.[1];
+  const isEdit = route === "/edit" || /^\/edit\/\d+$/.test(route);
+  const isMe = route.startsWith("/me");
+  const isAdmin = route.startsWith("/admin");
+  const isDm = route === "/dm" || route.startsWith("/dm/");
+  const userMatch = route.match(/^\/user\/([\w.-]+)$/);
   const isHome = !noteId && !isEdit && !isMe && !isAdmin && !isDm && !userMatch;
 
   // 信息流「评论」：已登录直达详情评论区；游客先弹登录框，登录后自动续跳
   const openComment = (n: NoteInfo) => {
     if (!user) { setPendingComment(n.id); setAuthOpen(true); return; }
     setCommentFocus(n.id);
-    go(`#note/${n.id}`);
+    go(`/note/${n.id}`);
   };
   // 抽屉已提升到 App 层：任何主页面点汉堡只开抽屉、停留在当前页，不再强制跳首页
   const openDrawer = () => setDrawerOpen(true);
   // 抽屉里点日期/标签：先设置过滤，非首页再带回首页看结果；已在首页则原地过滤（抽屉随之关闭）
-  const pickDateAndGo = (d: string) => { setDateFilterf(d); setDrawerOpen(false); if (!isHome) go("#"); };
-  const pickTagAndGo = (t: string) => { setTagFilterf(t); setDrawerOpen(false); if (!isHome) go("#"); };
+  const pickDateAndGo = (d: string) => { setDateFilterf(d); setDrawerOpen(false); if (!isHome) go("/"); };
+  const pickTagAndGo = (t: string) => { setTagFilterf(t); setDrawerOpen(false); if (!isHome) go("/"); };
   // 抽屉内改动过搜索词后关闭：非首页带回首页看搜索结果
-  const drawerSearchCommit = () => { if (!isHome) go("#"); };
+  const drawerSearchCommit = () => { if (!isHome) go("/"); };
   const toggleSearch = () => {
-    if (!isHome) go("#");
+    if (!isHome) go("/");
     setSearchOpen((s) => !s);
   };
   const onAuthed = (u: UserInfo) => {
@@ -265,7 +299,7 @@ export default function App() {
       const id = pendingComment;
       setPendingComment(null);
       setCommentFocus(id);
-      go(`#note/${id}`);
+      go(`/note/${id}`);
     }
   };
 
@@ -291,7 +325,7 @@ export default function App() {
       } catch (e) {
         if (dead) return;
         alert("SSO 授权失败：" + (e as Error).message);
-        history.replaceState(null, "", location.pathname + location.hash);
+        history.replaceState(null, "", location.pathname);
         setSsoReq(null);
       }
     })();
@@ -301,7 +335,7 @@ export default function App() {
     if (ssoReq && !user) setAuthOpen(true);
   }, [ssoReq, user]);
 
-  // 独立分享页是真实路径 /s/<token>，不走哈希路由与应用顶栏
+  // 独立分享页是真实路径 /s/<token>，不走应用路由与顶栏
   const shareMatch = location.pathname.match(/^\/s\/([A-Za-z0-9_-]{8,})$/);
   if (shareMatch) return <SharePage token={shareMatch[1]} />;
   // 公开笔记只读页是真实路径 /n/<id>（sitemap 可爬；私密/归档/删除的 404），与分享页同渲染口径
@@ -313,7 +347,7 @@ export default function App() {
       <header className="topbar">
         <div className="topbar-inner">
         <button className="icon-btn menu-btn" onClick={openDrawer} aria-label="打开菜单"><MenuIcon /></button>
-        <a className="brand" href="#/" onClick={(e) => { e.preventDefault(); go("#"); }}>
+        <a className="brand" href="/" onClick={(e) => { e.preventDefault(); go("/"); }}>
           {site.logo ? <img src={site.logo} alt="" className="brand-logo" /> : site.name ? <span className="brand-badge">{site.name.slice(0, 1)}</span> : <span className="brand-badge brand-badge-blank" aria-hidden="true" />}
           <span className="brand-name">{site.name}</span>
           {site.subtitle && <span className="brand-sub">{site.subtitle}</span>}
@@ -323,7 +357,7 @@ export default function App() {
           <button className="icon-btn theme-btn" onClick={toggle} title={theme === "dark" ? "切换到白天" : "切换到夜晚"} aria-label="切换主题">{theme === "dark" ? <SunIcon /> : <MoonIcon />}</button>
           {user ? (
             <>
-              <button className="icon-btn dm-btn" onClick={() => go("#dm")} aria-label="私信" title="私信">
+              <button className="icon-btn dm-btn" onClick={() => go("/dm")} aria-label="私信" title="私信">
                 <ChatIcon />
                 {dmUnread > 0 && <span className="dm-dot">{dmUnread > 99 ? "99+" : dmUnread}</span>}
               </button>
@@ -336,8 +370,8 @@ export default function App() {
                 </button>
                 {menuOpen && (
                   <div className="user-menu">
-                    <button onClick={() => { setMenuOpen(false); go("#me"); }}>用户中心</button>
-                    <button onClick={() => { setMenuOpen(false); go("#me/notes"); }}>我的笔记</button>
+                    <button onClick={() => { setMenuOpen(false); go("/me"); }}>用户中心</button>
+                    <button onClick={() => { setMenuOpen(false); go("/me/notes"); }}>我的笔记</button>
                     <button onClick={() => { setMenuOpen(false); void logout(); }}>退出登录</button>
                   </div>
                 )}
@@ -363,7 +397,7 @@ export default function App() {
       </header>
 
       <main className="container">
-        {/* 管理后台已并入用户中心，#admin 深链直接落到用户中心的「管理后台」标签，不留死链 */}
+        {/* 管理后台已并入用户中心，/admin 深链直接落到用户中心的「管理后台」标签，不留死链 */}
         {isAdmin ? (
           user ? <MePage user={user} site={site} refreshUser={refreshUser} onEditNote={openEdit} onOpenNote={openNote} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
         ) : isDm ? (
@@ -373,14 +407,14 @@ export default function App() {
         ) : isEdit ? (
           !user ? <div className="empty">请先登录。</div>
             : !editLoaded ? <div className="empty">加载中…</div>
-            : <EditorPage key={editNote?.id || "new"} note={editNote} site={site} onCancel={() => go("#")} onSaved={(n) => go(`#note/${n.id}`)} />
+            : <EditorPage key={editNote?.id || "new"} note={editNote} site={site} onCancel={() => go("/")} onSaved={(n) => go(`/note/${n.id}`)} />
         ) : noteId ? (
-          <NoteDetail noteId={Number(noteId)} user={user} site={site} onBack={() => go("#")} onEdit={openEdit} onDeleted={() => go("#")}
+          <NoteDetail noteId={Number(noteId)} user={user} site={site} onBack={() => go("/")} onEdit={openEdit} onDeleted={() => go("/")}
             focusComments={commentFocus === Number(noteId)} onAuthRequest={() => setAuthOpen(true)}
-            onTag={(t) => { setTagFilterf(t); go("#"); }} />
+            onTag={(t) => { setTagFilterf(t); go("/"); }} />
         ) : userMatch ? (
           <UserProfilePage key={userMatch[1]} username={userMatch[1]} site={site} onOpenNote={openNote} onComment={openComment}
-            onTag={(t) => { setTagFilterf(t); go("#"); }} />
+            onTag={(t) => { setTagFilterf(t); go("/"); }} />
         ) : (
           <HomePage user={user} site={site} onOpenNote={openNote} onComment={openComment}
             q={q} onSearch={setQf}
@@ -393,7 +427,7 @@ export default function App() {
       <SiteDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)}
         site={site} user={user} theme={theme} onToggleTheme={toggle}
         onLogout={() => void logout()} onOpenAuth={() => setAuthOpen(true)}
-        onHome={() => { if (!isHome) go("#"); }}
+        onHome={() => { if (!isHome) go("/"); }}
         q={q} onSearch={setQf} onSearchCommit={drawerSearchCommit}
         tags={allTags} tag={tagFilter} onPickTag={pickTagAndGo}
         month={calMonth} days={calDays} date={dateFilter} onMonth={setCalMonth} onPickDate={pickDateAndGo} />

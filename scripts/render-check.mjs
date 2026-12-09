@@ -1,7 +1,7 @@
 // NotePro 渲染检查：桌面 1366 + 手机 390 横向溢出量测 + 关键交互断言
 // 需要真实 PG：MY_PG_URL / MY_PG_SECRET_KEY 走进程环境变量传入（同 e2e.mjs）
 // 覆盖：颜色标记渲染/注入失效、编辑器「发布」+颜色工具+预览同步、抽屉恒高与背景锁定、
-// 抽屉登录区精简、管理后台并入用户中心（#admin 深链、普通用户不可见）、我的笔记更名与无标题不造假标题
+// 抽屉登录区精简、管理后台并入用户中心（/admin 深链、普通用户不可见）、我的笔记更名与无标题不造假标题
 import { spawn } from "node:child_process";
 import { chromium } from "playwright-core";
 import { rmSync, mkdirSync, readFileSync } from "node:fs";
@@ -215,7 +215,7 @@ async function main() {
     ["用户中心", "我的笔记", "退出登录"].every((x) => menuTexts.some((t) => t === x)) && !menuTexts.some((t) => t.includes("我的独白")), menuTexts.join("/"));
   await page.keyboard.press("Escape");
 
-  await page.goto(BASE + "/#me", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/me", { waitUntil: "networkidle" });
   await shot(page, "user-center", 1366);
   const navTexts = (await page.locator(".me-nav .me-tabs > button").allTextContents()).map((t) => t.trim());
   expect("桌面管理员：用户中心标签序 个人资料/账号安全/我的笔记/第三方账号/管理后台",
@@ -263,17 +263,17 @@ async function main() {
   expect("我的笔记：有标题笔记标题行+预览正常", listCheck.titledTitleText.trim() === "有标题的笔记" && listCheck.titledHasBody, JSON.stringify(listCheck));
   expect("我的笔记：预览渲染红色 span（同一渲染器）", listCheck.colorRedSpan === true, JSON.stringify(listCheck));
 
-  await page.goto(BASE + "/#admin", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/admin", { waitUntil: "networkidle" });
   await page.locator(".me-main .stat-card").first().waitFor({ timeout: 5000 }).catch(() => {});
   await shot(page, "admin", 1366);
   const adminDeep = await page.evaluate(() => {
     const nav = [...document.querySelectorAll(".me-nav .me-tabs > button")].find((b) => b.textContent.includes("管理后台"));
     return { tabOn: !!nav && nav.classList.contains("on"), hasStats: !!document.querySelector(".me-main .stat-card") };
   });
-  expect("桌面管理员：#admin 深链直达用户中心「管理后台」标签（不死链）", adminDeep.tabOn && adminDeep.hasStats, JSON.stringify(adminDeep));
+  expect("桌面管理员：/admin 深链直达用户中心「管理后台」标签（不死链）", adminDeep.tabOn && adminDeep.hasStats, JSON.stringify(adminDeep));
 
   // 编辑器：发布按钮 + 字体颜色全流程 + 预览同步
-  await page.goto(BASE + "/#edit", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/edit", { waitUntil: "networkidle" });
   const pubBtn = page.locator(".editor-head .btn-primary");
   expect("编辑器：主按钮文案为「发布」", ((await pubBtn.textContent()) || "").trim() === "发布", (await pubBtn.textContent()) || "");
   const ta = page.locator(".editor-pane textarea");
@@ -353,7 +353,7 @@ async function main() {
   ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
   await ctx.addCookies([{ name: "np_session", value: adminToken, domain: "127.0.0.1", path: "/" }]);
   page = await ctx.newPage();
-  await page.goto(BASE + "/#admin", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/admin", { waitUntil: "networkidle" });
   await page.locator(".me-main .stat-card").first().waitFor({ timeout: 5000 }).catch(() => {});
   const backupPanel = await page.evaluate(() => {
     const h = [...document.querySelectorAll(".me-main .panel h3")].find((e) => e.textContent.includes("数据备份"));
@@ -384,21 +384,21 @@ async function main() {
   await shot(page, "admin-backup", 1366);
   await ctx.close();
 
-  // ---------- 桌面 1366 普通用户：无后台标签，#admin 不死链 ----------
+  // ---------- 桌面 1366 普通用户：无后台标签，/admin 不死链 ----------
   ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
   await ctx.addCookies([{ name: "np_session", value: bobToken, domain: "127.0.0.1", path: "/" }]);
   page = await ctx.newPage();
-  await page.goto(BASE + "/#me", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/me", { waitUntil: "networkidle" });
   const bobNav = (await page.locator(".me-nav .me-tabs > button").allTextContents()).map((t) => t.trim());
   expect("桌面普通用户：用户中心无「管理后台」标签", !bobNav.some((t) => t.includes("管理后台")), bobNav.join("/"));
-  await page.goto(BASE + "/#admin", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/admin", { waitUntil: "networkidle" });
   await page.waitForTimeout(400);
   const bobAdmin = await page.evaluate(() => ({
     hasAdminTab: [...document.querySelectorAll(".me-nav .me-tabs > button")].some((b) => b.textContent.includes("管理后台")),
     hasStat: !!document.querySelector(".me-main .stat-card"),
     hasProfilePanel: !!document.querySelector(".me-main .panel"),
   }));
-  expect("桌面普通用户：#admin 不死链且无后台内容", !bobAdmin.hasAdminTab && !bobAdmin.hasStat && bobAdmin.hasProfilePanel, JSON.stringify(bobAdmin));
+  expect("桌面普通用户：/admin 不死链且无后台内容", !bobAdmin.hasAdminTab && !bobAdmin.hasStat && bobAdmin.hasProfilePanel, JSON.stringify(bobAdmin));
   await ctx.close();
 
   // ---------- 慢网首帧（/api/site 人为延迟）：品牌区第一帧即真值，不闪「己素」与蓝 N ----------
@@ -439,7 +439,7 @@ async function main() {
   page = await ctx.newPage();
   await page.goto(BASE + "/", { waitUntil: "networkidle" });
   await shot(page, "home", 390);
-  await page.goto(BASE + "/#me", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/me", { waitUntil: "networkidle" });
   await shot(page, "user-center", 390);
   // 换绑邮箱弹窗：无当前密码框，只需新邮箱验证码
   await page.locator(".me-tabs > button", { hasText: "账号安全" }).click();
@@ -454,7 +454,7 @@ async function main() {
     !!bindModal && !bindModal.hasPw && bindModal.text.includes("无需输入当前密码"), JSON.stringify(bindModal));
   await page.keyboard.press("Escape");
   await page.waitForTimeout(300);
-  await page.goto(BASE + "/#admin", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/admin", { waitUntil: "networkidle" });
   await shot(page, "admin", 390);
   // 用户中心选择栏：单行横滑不折行（5 个标签同一行、容器可横滚）
   const tabStrip = await page.evaluate(() => {
@@ -483,7 +483,7 @@ async function main() {
   expect("390 后台：保存/测试按钮等高且等分整行", !!mBtnRow && mBtnRow.length === 2 && mBtnRow[0].h === mBtnRow[1].h && Math.abs(mBtnRow[0].w - mBtnRow[1].w) <= 2, JSON.stringify(mBtnRow));
   await shot(page, "admin-oauth", 390);
   // 编辑器色板在 390 下不溢出
-  await page.goto(BASE + "/#edit", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/edit", { waitUntil: "networkidle" });
   const mPub = page.locator(".editor-head .btn-primary");
   expect("390 编辑器：主按钮文案为「发布」", ((await mPub.textContent()) || "").trim() === "发布", (await mPub.textContent()) || "");
   await page.locator(".editor-pane textarea").fill("测试一下颜色色板在窄屏下会不会溢出，顺便写长一点触发工具栏横向滚动。");
@@ -529,7 +529,7 @@ async function main() {
     };
   });
   expect("390 抽屉：用户区改一行（头像行进用户中心，退出登录在右缘）",
-    !!userRow && userRow.href === "#me" && userRow.linkText.includes("render") && userRow.outText === "退出登录" && userRow.sameLine && userRow.outAtRightEdge && userRow.noOldNav && userRow.noUserCenterRow,
+    !!userRow && userRow.href === "/me" && userRow.linkText.includes("render") && userRow.outText === "退出登录" && userRow.sameLine && userRow.outAtRightEdge && userRow.noOldNav && userRow.noUserCenterRow,
     JSON.stringify(userRow));
   const boxOf = () => page.evaluate(() => {
     const d = document.querySelector(".drawer");
@@ -573,26 +573,26 @@ async function main() {
   await page.locator(".drawer-user-link").click();
   await page.waitForTimeout(800);
   const afterMe = await page.evaluate(() => ({
-    hash: location.hash,
+    path: location.pathname,
     drawerOpen: document.querySelector(".drawer-root")?.classList.contains("open"),
     hasMeNav: !!document.querySelector(".me-tabs"),
   }));
-  expect("390 抽屉：点头像行进用户中心并关抽屉", afterMe.hash === "#me" && !afterMe.drawerOpen && afterMe.hasMeNav, JSON.stringify(afterMe));
+  expect("390 抽屉：点头像行进用户中心并关抽屉", afterMe.path === "/me" && !afterMe.drawerOpen && afterMe.hasMeNav, JSON.stringify(afterMe));
   await ctx.close();
 
   // ---------- 手机 390x640：用户中心点汉堡只开抽屉不跳页；抽屉点日期回首页带过滤 ----------
   ctx = await browser.newContext({ viewport: { width: 390, height: 640 }, isMobile: true, hasTouch: true });
   await ctx.addCookies([{ name: "np_session", value: adminToken, domain: "127.0.0.1", path: "/" }]);
   page = await ctx.newPage();
-  await page.goto(BASE + "/#me", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/me", { waitUntil: "networkidle" });
   await page.evaluate(() => { document.querySelector('button[aria-label="打开菜单"]')?.click(); });
   await page.waitForTimeout(600);
   const meDrawer = await page.evaluate(() => ({
-    hash: location.hash,
+    path: location.pathname,
     open: document.querySelector(".drawer-root")?.classList.contains("open"),
     hasMeNav: !!document.querySelector(".me-tabs"),
   }));
-  expect("390 用户中心：点汉堡只开抽屉、路由仍在 #me（不跳首页）", meDrawer.open && meDrawer.hash === "#me" && meDrawer.hasMeNav, JSON.stringify(meDrawer));
+  expect("390 用户中心：点汉堡只开抽屉、路由仍在 /me（不跳首页）", meDrawer.open && meDrawer.path === "/me" && meDrawer.hasMeNav, JSON.stringify(meDrawer));
   const today2 = new Date();
   const todayStr2 = `${today2.getFullYear()}-${String(today2.getMonth() + 1).padStart(2, "0")}-${String(today2.getDate()).padStart(2, "0")}`;
   await page.evaluate(() => {
@@ -601,14 +601,14 @@ async function main() {
   });
   await page.waitForTimeout(900);
   const afterPick = await page.evaluate(() => ({
-    hash: location.hash,
+    path: location.pathname,
     open: document.querySelector(".drawer-root")?.classList.contains("open"),
     sideSelected: !!document.querySelector(".side .cal-day.on"),
     toggleText: document.querySelector(".side .cal-toggle")?.textContent || "",
     cards: document.querySelectorAll(".note-card").length,
   }));
   expect("390 用户中心抽屉：点日期回首页且该日过滤生效、抽屉关闭",
-    afterPick.hash.replace("#", "") === "" && !afterPick.open && afterPick.sideSelected && afterPick.toggleText.includes(todayStr2) && afterPick.cards > 0,
+    afterPick.path === "/" && !afterPick.open && afterPick.sideSelected && afterPick.toggleText.includes(todayStr2) && afterPick.cards > 0,
     JSON.stringify(afterPick));
   await ctx.close();
 

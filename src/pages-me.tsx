@@ -12,24 +12,25 @@ export function MePage({ user, site, refreshUser, onEditNote, onOpenNote }: {
   onEditNote: (n: NoteInfo) => void; onOpenNote: (n: NoteInfo) => void;
 }) {
   const [tab, setTab] = useState<"profile" | "security" | "notes" | "accounts" | "admin">(() => {
-    if (location.hash.includes("admin") && user.role === "admin") return "admin";
-    if (location.hash.includes("notes")) return "notes";
-    if (location.hash.includes("accounts")) return "accounts";
-    if (location.hash.includes("security")) return "security";
+    const p = location.pathname;
+    if (p === "/admin" && user.role === "admin") return "admin";
+    if (p === "/me/notes") return "notes";
+    if (p === "/me/accounts") return "accounts";
+    if (p === "/me/security") return "security";
     return "profile";
   });
-  // 已在本页时通过菜单/地址栏切换 hash（#me ↔ #me/notes ↔ #admin）不重挂载，靠监听同步标签
+  // 已在本页时通过菜单/地址栏切换路径（/me ↔ /me/notes ↔ /admin）不重挂载，靠监听同步标签
   useEffect(() => {
     const sync = () => {
-      const h = location.hash;
-      if (h.includes("admin") && user.role === "admin") setTab("admin");
-      else if (h.includes("notes")) setTab("notes");
-      else if (h.includes("accounts")) setTab("accounts");
-      else if (h.includes("security")) setTab("security");
-      else if (h === "#me") setTab("profile");
+      const p = location.pathname;
+      if (p === "/admin" && user.role === "admin") setTab("admin");
+      else if (p === "/me/notes") setTab("notes");
+      else if (p === "/me/accounts") setTab("accounts");
+      else if (p === "/me/security") setTab("security");
+      else if (p === "/me") setTab("profile");
     };
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
   }, [user.role]);
   return (
     <div className="me-layout">

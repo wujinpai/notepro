@@ -134,7 +134,7 @@ async function main() {
     const [r, g, b] = COLORS["i" + m[1]];
     return route.fulfill({ status: 200, contentType: "image/png", body: solidPng(8, 8, r, g, b) });
   });
-  await page.goto(`${BASE}/#note/${noteId}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${BASE}/note/${noteId}`, { waitUntil: "domcontentloaded" });
   await page.locator('article button[aria-label="分享"]').first().click();
   await page.waitForSelector(".share-poster-preview", { timeout: 90000 });
   expect("海报生成成功（非失败态）", true);
