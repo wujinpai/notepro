@@ -106,6 +106,7 @@ export default function App() {
     return s;
   });
   const [user, setUser] = useState<UserInfo | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -143,7 +144,7 @@ export default function App() {
   const [commentFocus, setCommentFocus] = useState<number | null>(null);
 
   const refreshUser = useCallback(() => {
-    api.get<{ user: UserInfo }>("/api/auth/me").then((d) => setUser(d.user)).catch(() => setUser(null));
+    api.get<{ user: UserInfo }>("/api/auth/me").then((d) => setUser(d.user)).catch(() => setUser(null)).finally(() => setAuthReady(true));
   }, []);
 
   // 日历/标签导航数据：挂载、切月、登录态变化时加载，抽屉每次打开再刷新一次（各页面共用，避免重复请求风暴）
@@ -399,13 +400,14 @@ export default function App() {
       <main className="container">
         {/* 管理后台已并入用户中心，/admin 深链直接落到用户中心的「管理后台」标签，不留死链 */}
         {isAdmin ? (
-          user ? <MePage user={user} site={site} refreshUser={refreshUser} onEditNote={openEdit} onOpenNote={openNote} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
+          !authReady ? <div className="empty">加载中…</div> : user ? <MePage user={user} site={site} refreshUser={refreshUser} onEditNote={openEdit} onOpenNote={openNote} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
         ) : isDm ? (
-          user ? <DmPage user={user} onUnreadChange={setDmUnread} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
+          !authReady ? <div className="empty">加载中…</div> : user ? <DmPage user={user} onUnreadChange={setDmUnread} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
         ) : isMe ? (
-          user ? <MePage user={user} site={site} refreshUser={refreshUser} onEditNote={openEdit} onOpenNote={openNote} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
+          !authReady ? <div className="empty">加载中…</div> : user ? <MePage user={user} site={site} refreshUser={refreshUser} onEditNote={openEdit} onOpenNote={openNote} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
         ) : isEdit ? (
-          !user ? <div className="empty">请先登录。</div>
+          !authReady ? <div className="empty">加载中…</div>
+            : !user ? <div className="empty">请先登录。</div>
             : !editLoaded ? <div className="empty">加载中…</div>
             : <EditorPage key={editNote?.id || "new"} note={editNote} site={site} onCancel={() => go("/")} onSaved={(n) => go(`/note/${n.id}`)} />
         ) : noteId ? (
