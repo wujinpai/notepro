@@ -161,6 +161,7 @@ button.act-btn:hover { background: var(--surface); color: var(--text); }
 .search { max-width: 320px; }
 .side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .side-card { border: 1px solid var(--border); border-radius: var(--r-card); padding: 16px; background: var(--card); box-shadow: var(--shadow-card); }
+.side-search { padding: 10px 12px; }
 .side-card h4 { font-size: 14px; margin-bottom: 10px; }
 .side-user { display: none; align-items: center; gap: 12px; color: var(--text); }
 a.side-user:hover { border-color: var(--accent); }
@@ -596,6 +597,9 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
 /* 桌面端（沿用全站 860px 断点）：Memos 式左栏 + 右主栏 */
 @media (min-width: 861px) {
   .pen-btn { display: none; }
+  /* PC：搜索框改放侧栏顶部，顶栏的搜索按钮与搜索条隐藏（只藏顶栏那份，侧栏搜索不受影响） */
+  .topbar .search-btn { display: none; }
+  .topbar .search-bar { display: none; }
   /* 顶栏 logo 图自带约 4px 透明留白，视觉上左移 4px 与内容栏左缘对齐（只移图，不动布局与站名） */
   .topbar .brand-logo { position: relative; left: -4px; }
   .home-layout { grid-template-columns: 280px minmax(0, 1fr); }

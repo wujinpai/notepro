@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtTime, type CommentInfo, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
-import { Avatar, Lightbox, LocationBadge, MoonIcon, NoteCard, PlaneIcon, ShareDialog, SunIcon, WeatherBadge, imageHit } from "./components";
+import { Avatar, Lightbox, LocationBadge, MoonIcon, NoteCard, PlaneIcon, SearchIcon, ShareDialog, SunIcon, WeatherBadge, imageHit } from "./components";
 import { renderMarkdown, renderMarkdownTextOnly } from "./md";
 
 export function Calendar({ month, days, selected, onMonth, onSelect }: {
@@ -115,7 +115,7 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
     void load(silent);
   }, [load]);
 
-  const [calOpen, setCalOpen] = useState(false);
+  const [calOpen, setCalOpen] = useState(true);
 
   // 回顶部悬浮按钮：滚动超过一屏后显示
   const [showTop, setShowTop] = useState(false);
@@ -174,7 +174,14 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
         )}
       </section>
       <aside className="side">
-        {user ? (
+        <div className="side-card side-search">
+          <div className="search-bar">
+            <span className="search-bar-ic"><SearchIcon /></span>
+            <input value={q} placeholder="搜索标题或正文…" aria-label="搜索标题或正文" onChange={(e) => onSearch(e.target.value)} />
+            {q && <button type="button" className="icon-btn search-clear" aria-label="清除搜索" onClick={() => onSearch("")}>✕</button>}
+          </div>
+        </div>
+        {user && (
           <a className="side-card side-user" href="#me">
             <Avatar url={user.avatar} name={user.nickname} size={46} />
             <span className="side-user-meta">
@@ -182,16 +189,6 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
               <span className="muted tiny">@{user.username}</span>
             </span>
           </a>
-        ) : (
-          <div className="side-card side-user">
-            {site.logo
-              ? <img src={site.logo} alt="" className="brand-logo" />
-              : site.name ? <span className="brand-badge">{site.name.slice(0, 1)}</span> : <span className="brand-badge brand-badge-blank" aria-hidden="true" />}
-            <span className="side-user-meta">
-              <strong>{site.name}</strong>
-              <span className="muted tiny">{site.subtitle || site.description || "多用户笔记广场"}</span>
-            </span>
-          </div>
         )}
         <div className="side-card cal-card">
           <button type="button" className="cal-toggle" aria-expanded={calOpen} onClick={() => setCalOpen(!calOpen)}>
