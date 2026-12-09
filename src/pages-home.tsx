@@ -376,6 +376,11 @@ export function NoteDetail({ noteId, user, site, onBack, onEdit, onDeleted, focu
       <button className="text-btn" onClick={onBack}>← 返回列表</button>
       {note.title && <h1>{note.title}</h1>}
       <div className="note-meta-line muted">
+        {note.author && (
+          <a href={`/user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
+            <Avatar url={note.author.avatar} name={note.author.nickname} size={34} />
+          </a>
+        )}
         <span className="note-meta-top">
           {note.author ? (
             <a href={`/user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
