@@ -745,7 +745,7 @@ export function NoteCard({ note, onOpen, onComment, onTag }: {
   const longBody = bodyHtml && (plainLen > 600 || lineCount > 10);
   return (
     <>
-    <article className="note-card">
+    <article className="note-card" onClick={() => onOpen(note)}>
       <header>
         {note.author && (
           <a href={`/user/${note.author.username}`} className="note-author-link" onClick={(e) => e.stopPropagation()} title={`查看 ${note.author.nickname} 的主页`}>
@@ -787,7 +787,7 @@ export function NoteCard({ note, onOpen, onComment, onTag }: {
       )}
       {longBody && (
         <button type="button" className="fold-toggle"
-          onClick={() => setExpanded(!expanded)}>
+          onClick={(e) => { e.stopPropagation(); setExpanded(!expanded); }}>
           {expanded ? "收起" : "展开全文"}
         </button>
       )}
