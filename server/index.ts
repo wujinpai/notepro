@@ -1111,6 +1111,26 @@ app.get("/api/users/by-name/:username", requireAuth, ah(async (req, res) => {
   ok(res, { user: { id: u.id, username: u.username, nickname: u.nickname, avatar: u.avatar } });
 }));
 
+// 公开用户主页：用户信息（仅公开字段）+ 该用户公开笔记列表
+// 注意注册在 by-name 之后：Express 按注册顺序匹配，/:username 绝不能先吞掉 by-name
+app.get("/api/users/:username", ah(async (req, res) => {
+  const u = await getUserByUsername(String(req.params.username || "").trim());
+  if (!u || u.status !== "active") return fail(res, 404, "用户不存在");
+  const page = Math.max(1, Number(req.query.page || 1));
+  const size = Math.min(50, Math.max(1, Number(req.query.size || 20)));
+  // 总数：同样过滤条件，只取 id 计数
+  const countRows = (await must(getDb().from("notes").select("id").eq("user_id", u.id).eq("visibility", "public").eq("archived", 0))) as { id: number }[];
+  const total = countRows.length;
+  const rows = (await must(getDb().from("notes").select("*").eq("user_id", u.id).eq("visibility", "public").eq("archived", 0)
+    .order("pinned", { ascending: false }).order("created_at", { ascending: false })
+    .range((page - 1) * size, page * size - 1))) as NoteRow[];
+  ok(res, {
+    user: { id: u.id, username: u.username, nickname: u.nickname || u.username, avatar: u.avatar, signature: u.signature, createdAt: u.created_at },
+    notes: await notesJson(rows, true),
+    total, page, size,
+  });
+}));
+
 // ---------- 上传设置（展示性） ----------
 // 真实上限是图床强制执行的 10MB 图片 / 50MB 视频；video_max_mb 只做 1–50
 // 夹取后存着，不再用于任何服务端校验；文件附件已取消，相关设置项不再返回、不再接受。

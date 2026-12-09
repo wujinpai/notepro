@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, bootSite, cacheSite, syncFavicon, applyAccent, DEFAULT_ICON, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
 import { AuthDialog, Avatar, ChatIcon, GithubIcon, MoonIcon, PenIcon, SearchIcon, SunIcon } from "./components";
 import { HomePage, NoteDetail, SiteDrawer } from "./pages-home";
+import { UserProfilePage } from "./pages-user";
 import { SharePage } from "./pages-share";
 import { EditorPage } from "./pages-editor";
 import { MePage } from "./pages-me";
@@ -64,7 +65,7 @@ function clearHomeScroll() {
   try { sessionStorage.removeItem(HOME_SCROLL_KEY); } catch { /* ignore */ }
 }
 function hashIsHome(h: string): boolean {
-  return !/^#note\/\d+$/.test(h) && h !== "#edit" && !/^#edit\/\d+$/.test(h) && !h.startsWith("#me") && !h.startsWith("#admin");
+  return !/^#note\/\d+$/.test(h) && h !== "#edit" && !/^#edit\/\d+$/.test(h) && !h.startsWith("#me") && !h.startsWith("#admin") && !/^#user\/[\w.-]+$/.test(h);
 }
 
 export default function App() {
@@ -238,7 +239,8 @@ export default function App() {
   const isMe = route.startsWith("#me");
   const isAdmin = route.startsWith("#admin");
   const isDm = route === "#dm" || route.startsWith("#dm/");
-  const isHome = !noteId && !isEdit && !isMe && !isAdmin && !isDm;
+  const userMatch = route.match(/^#user\/([\w.-]+)$/);
+  const isHome = !noteId && !isEdit && !isMe && !isAdmin && !isDm && !userMatch;
 
   // 信息流「评论」：已登录直达详情评论区；游客先弹登录框，登录后自动续跳
   const openComment = (n: NoteInfo) => {
@@ -375,6 +377,9 @@ export default function App() {
         ) : noteId ? (
           <NoteDetail noteId={Number(noteId)} user={user} site={site} onBack={() => go("#")} onEdit={openEdit} onDeleted={() => go("#")}
             focusComments={commentFocus === Number(noteId)} onAuthRequest={() => setAuthOpen(true)}
+            onTag={(t) => { setTagFilterf(t); go("#"); }} />
+        ) : userMatch ? (
+          <UserProfilePage key={userMatch[1]} username={userMatch[1]} site={site} onOpenNote={openNote} onComment={openComment}
             onTag={(t) => { setTagFilterf(t); go("#"); }} />
         ) : (
           <HomePage user={user} site={site} onOpenNote={openNote} onComment={openComment}

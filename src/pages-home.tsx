@@ -377,7 +377,13 @@ export function NoteDetail({ noteId, user, site, onBack, onEdit, onDeleted, focu
       {note.title && <h1>{note.title}</h1>}
       <div className="note-meta-line muted">
         <span className="note-meta-top">
-          <strong>{note.author?.nickname}</strong>
+          {note.author ? (
+            <a href={`#user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
+              <strong>{note.author.nickname}</strong>
+            </a>
+          ) : (
+            <strong>用户</strong>
+          )}
           {note.tags.length > 1 && (
             <span className="head-tags">
               {note.tags.map((t) => (

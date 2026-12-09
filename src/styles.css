@@ -38,7 +38,7 @@ textarea { resize: vertical; }
 img { max-width: 100%; }
 
 .app { min-height: 100vh; display: flex; flex-direction: column; }
-.container { flex: 1; width: 100%; max-width: 1120px; margin: 0 auto; padding: 20px 16px calc(var(--footer-h) + env(safe-area-inset-bottom) + 24px); min-width: 0; }
+.container { flex: 1; width: 100%; max-width: 1000px; margin: 0 auto; padding: 20px 16px calc(var(--footer-h) + env(safe-area-inset-bottom) + 24px); min-width: 0; }
 
 /* 顶栏：外壳通栏（背景与底边），内容收进与内容栏同宽的居中容器，左右与内容栏对齐 */
 .topbar {
@@ -48,7 +48,7 @@ img { max-width: 100%; }
   -webkit-backface-visibility: hidden; backface-visibility: hidden;
 }
 .topbar-inner {
-  width: 100%; max-width: 1120px; margin: 0 auto; padding: 0 16px;
+  width: 100%; max-width: 1000px; margin: 0 auto; padding: 0 16px;
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
 }
 /* 搜索弹出条（顶栏第二行整条展开） */
@@ -173,6 +173,16 @@ a.side-user:hover { border-color: var(--accent); }
 /* 卡片头部标签：单标签放 header 行最右，多标签紧跟用户名后横向换行 */
 .note-meta-top { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .note-meta-top > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 作者链接（卡片/详情点头像或昵称进用户主页）：颜色跟正文，悬停变强调色 */
+.note-author-link { color: var(--text); }
+a.note-author-link:hover { color: var(--accent); }
+.note-card header > a.note-author-link { display: inline-flex; flex: none; }
+.note-meta-top > a.note-author-link { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 公开用户主页 */
+.user-profile-head { display: flex; gap: 16px; align-items: center; margin-bottom: 16px; }
+.user-profile-meta { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.user-profile-meta strong { font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-profile-meta span { overflow: hidden; text-overflow: ellipsis; }
 .head-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .head-tags .chip, .chip.head-tag-right {
   flex: none; max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
