@@ -244,7 +244,6 @@ export function SliderVerifyModal({ open, onClose, onTicket }: {
 }) {
   const [ch, setCh] = useState<{ id: string; bg: string; piece: string; y: number } | null>(null);
   const [x, setX] = useState(0);
-  const [dragging, setDragging] = useState(false);
   const [state, setState] = useState<"idle" | "ok" | "err">("idle");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
@@ -304,17 +303,15 @@ export function SliderVerifyModal({ open, onClose, onTicket }: {
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     dragRef.current = { startX: e.clientX, startPos: xRef.current };
-    setDragging(true);
   };
   const moveDrag = (e: React.PointerEvent) => {
     const d = dragRef.current;
-    if (!d || !dragging) return;
+    if (!d) return;
     const nx = Math.min(maxX, Math.max(0, d.startPos + (e.clientX - d.startX)));
     xRef.current = nx; setX(nx);
   };
   const endDrag = () => {
-    if (!dragging) return;
-    setDragging(false);
+    if (!dragRef.current) return;
     dragRef.current = null;
     void submit(xRef.current);
   };
@@ -353,7 +350,7 @@ export function SliderVerifyModal({ open, onClose, onTicket }: {
               {ch && <img className="slider-bg" src={uri(ch.bg)} alt="滑块验证图" draggable={false} />}
               {ch && (
                 <img className="slider-piece" src={uri(ch.piece)} alt="" draggable={false}
-                  style={{ width: pieceW, height: pieceW, left: x, top: ch.y * scale, touchAction: "none" }}
+                  style={{ width: pieceW, height: pieceW, left: 0, top: ch.y * scale, transform: `translateX(${x}px)`, touchAction: "none" }}
                   onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} />
               )}
               {state === "ok" && <div className="slider-ok">✓ 验证通过</div>}
@@ -361,7 +358,7 @@ export function SliderVerifyModal({ open, onClose, onTicket }: {
             <div className="slider-track">
               <div className="slider-fill" style={{ width: x > 0 ? x + 22 : 0 }} />
               {state !== "ok" && x === 0 && <div className="slider-hint">向右拖动滑块完成验证</div>}
-              <div className="slider-handle" style={{ left: x }}
+              <div className="slider-handle" style={{ left: 0, transform: `translateX(${x}px)` }}
                 onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
                 <span aria-hidden>››</span>
               </div>
