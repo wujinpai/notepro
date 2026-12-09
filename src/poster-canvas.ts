@@ -24,7 +24,7 @@ const PAD = 48 * S;
 const CW = W - PAD * 2; // 内容宽 1308
 const INK = "#3d3830";
 const MUTED = "#8a8478";
-const BG = "#fffdf8";
+const BG = "#ffffff";
 
 function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath();
