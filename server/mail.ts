@@ -131,7 +131,7 @@ export async function verifyEmailCode(email: string, purpose: string, code: stri
 
 // ---------- 滑块拼图：SVG 背景（带缺口）+ 滑块块，答案不下发 ----------
 export const SLIDER_W = 320;
-export const SLIDER_H = 160;
+export const SLIDER_H = 120;
 export const PIECE = 44;
 
 const SLIDER_COLORS = ["#1a73e8", "#34a853", "#fbbc04", "#ea4335", "#9aa0a6", "#5f6368"];

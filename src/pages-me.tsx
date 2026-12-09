@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtTime, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
-import { Avatar, Lightbox, LocationBadge, Modal, PlaneIcon, ShareDialog, SliderCaptcha, WeatherBadge, imageHit } from "./components";
+import { Avatar, Lightbox, LocationBadge, Modal, PlaneIcon, ShareDialog, SliderVerifyModal, WeatherBadge, imageHit } from "./components";
 import { renderMarkdown } from "./md";
 import { AdminPage } from "./pages-admin";
 
@@ -118,20 +118,39 @@ function BindEmailModal({ user, onClose, onDone }: { user: UserInfo; onClose: ()
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [ticket, setTicket] = useState("");
-  const [sliderKey, setSliderKey] = useState(0);
+  const [sliderOpen, setSliderOpen] = useState(false);
+  const pendingRef = useRef<((t: string) => void) | null>(null);
   const [left, setLeft] = useState(0);
   const [msg, setMsg] = useState("");
   useEffect(() => { const t = left > 0 ? setTimeout(() => setLeft(left - 1), 1000) : undefined; return () => clearTimeout(t); }, [left]);
-  const sendBindCode = async () => {
-    if (!ticket) { setMsg("请先完成滑块验证"); return; }
-    try { await api.post("/api/me/send-bind-code", { email: email.trim(), ticket }); setLeft(60); setTicket(""); setSliderKey((k) => k + 1); setMsg("验证码已发送"); }
-    catch (e) { setMsg((e as Error).message); }
+  // 没 ticket 时弹滑块弹窗，拖完自动续发验证码
+  const withTicket = (action: (t: string) => void) => {
+    if (ticket) { action(ticket); return; }
+    pendingRef.current = action;
+    setSliderOpen(true);
+  };
+  const onSliderTicket = (t: string) => {
+    setTicket(t);
+    setSliderOpen(false);
+    const a = pendingRef.current;
+    pendingRef.current = null;
+    a?.(t);
+  };
+  const closeSlider = () => { setSliderOpen(false); pendingRef.current = null; };
+  const sendBindCode = () => {
+    withTicket((t) => {
+      void (async () => {
+        try { await api.post("/api/me/send-bind-code", { email: email.trim(), ticket: t }); setLeft(60); setTicket(""); setMsg("验证码已发送"); }
+        catch (e) { setMsg((e as Error).message); setTicket(""); }
+      })();
+    });
   };
   const bind = async () => {
     try { await api.post("/api/me/bind-email", { email: email.trim(), code: code.trim() }); setMsg("邮箱已更新"); onDone(); }
     catch (e) { setMsg((e as Error).message); }
   };
   return (
+    <>
     <Modal title={user.email ? "换绑邮箱" : "绑定邮箱"} onClose={onClose}>
       <p className="muted tiny">当前邮箱：{user.email || "未绑定"}。只需验证新邮箱的验证码即可完成{user.email ? "换绑" : "绑定"}，无需输入当前密码。</p>
       <div className="form">
@@ -143,10 +162,11 @@ function BindEmailModal({ user, onClose, onDone }: { user: UserInfo; onClose: ()
           </span>
         </label>
       </div>
-      <SliderCaptcha resetKey={sliderKey} onTicket={setTicket} />
       {msg && <p className="ok-text">{msg}</p>}
       <button className="btn btn-primary btn-block" onClick={() => void bind()}>确认{user.email ? "换绑" : "绑定"}</button>
     </Modal>
+    <SliderVerifyModal open={sliderOpen} onClose={closeSlider} onTicket={onSliderTicket} />
+    </>
   );
 }
 
@@ -154,20 +174,39 @@ function ChangePwModal({ onClose, onDone }: { onClose: () => void; onDone: () =>
   const [pwCode, setPwCode] = useState("");
   const [newPw, setNewPw] = useState("");
   const [pwTicket, setPwTicket] = useState("");
-  const [pwSliderKey, setPwSliderKey] = useState(0);
+  const [pwSliderOpen, setPwSliderOpen] = useState(false);
+  const pwPendingRef = useRef<((t: string) => void) | null>(null);
   const [pwLeft, setPwLeft] = useState(0);
   const [pwMsg, setPwMsg] = useState("");
   useEffect(() => { const t = pwLeft > 0 ? setTimeout(() => setPwLeft(pwLeft - 1), 1000) : undefined; return () => clearTimeout(t); }, [pwLeft]);
-  const sendPwCode = async () => {
-    if (!pwTicket) { setPwMsg("请先完成滑块验证"); return; }
-    try { const d = await api.post<{ emailMasked: string }>("/api/me/send-changepw-code", { ticket: pwTicket }); setPwLeft(60); setPwTicket(""); setPwSliderKey((k) => k + 1); setPwMsg(`验证码已发送至 ${d.emailMasked}`); }
-    catch (e) { setPwMsg((e as Error).message); }
+  // 没 ticket 时弹滑块弹窗，拖完自动续发验证码
+  const withPwTicket = (action: (t: string) => void) => {
+    if (pwTicket) { action(pwTicket); return; }
+    pwPendingRef.current = action;
+    setPwSliderOpen(true);
+  };
+  const onPwSliderTicket = (t: string) => {
+    setPwTicket(t);
+    setPwSliderOpen(false);
+    const a = pwPendingRef.current;
+    pwPendingRef.current = null;
+    a?.(t);
+  };
+  const closePwSlider = () => { setPwSliderOpen(false); pwPendingRef.current = null; };
+  const sendPwCode = () => {
+    withPwTicket((t) => {
+      void (async () => {
+        try { const d = await api.post<{ emailMasked: string }>("/api/me/send-changepw-code", { ticket: t }); setPwLeft(60); setPwTicket(""); setPwMsg(`验证码已发送至 ${d.emailMasked}`); }
+        catch (e) { setPwMsg((e as Error).message); setPwTicket(""); }
+      })();
+    });
   };
   const changePw = async () => {
     try { await api.post("/api/me/change-password", { code: pwCode.trim(), newPassword: newPw }); setPwMsg("密码已修改，其他设备需重新登录"); onDone(); }
     catch (e) { setPwMsg((e as Error).message); }
   };
   return (
+    <>
     <Modal title="修改密码" onClose={onClose}>
       <p className="muted tiny">通过邮箱验证码修改，不需要记得原密码。</p>
       <div className="form">
@@ -179,10 +218,11 @@ function ChangePwModal({ onClose, onDone }: { onClose: () => void; onDone: () =>
         </label>
         <label>新密码<input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="至少 6 位" /></label>
       </div>
-      <SliderCaptcha resetKey={pwSliderKey} onTicket={setPwTicket} />
       {pwMsg && <p className="ok-text">{pwMsg}</p>}
       <button className="btn btn-primary btn-block" onClick={() => void changePw()}>修改密码</button>
     </Modal>
+    <SliderVerifyModal open={pwSliderOpen} onClose={closePwSlider} onTicket={onPwSliderTicket} />
+    </>
   );
 }
 

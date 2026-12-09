@@ -10,7 +10,7 @@ import { getDb, must, getSetting, getSettings, setSetting, deleteExpiredNotes, e
 import type { UserRow, NoteRow, CommentRow, DmThreadRow } from "./db.js";
 import { env, envInt } from "./env.js";
 import { hashPassword, verifyPassword, sha256, encryptSecret, decryptSecret, verifyPayload, signPayload, maskEmail, randomToken, parseTencentAddressComponent, normalizeQweatherHost } from "./util.js";
-import { sendEmailCode, verifyEmailCode, createWordChallenge, verifyWord, consumeTicket, getSmtpConfig, sendMail } from "./mail.js";
+import { sendEmailCode, verifyEmailCode, createWordChallenge, verifyWord, createSliderChallenge, verifySlider, consumeTicket, getSmtpConfig, sendMail } from "./mail.js";
 import {
   getUserById, getUserByUsername, getUserByEmail, publicUser, createSession, setSessionCookie, clearSessionCookie,
   getSessionUser, destroySession, destroyOtherSessions, destroyAllSessions, requireAuth, requireAdmin, authedUser, rateLimit, parseCookies,
@@ -103,6 +103,15 @@ const DEFAULT_ICON = "/favicon-32.png?v=2";
 const effectiveIcon = async (): Promise<string> => (await getSetting("site_logo", "")) || DEFAULT_ICON;
 
 // ---------- 滑块 ----------
+app.get("/api/auth/slider", rateLimit(60, 60_000, "slider"), ah(async (_req, res) => {
+  ok(res, await createSliderChallenge());
+}));
+app.post("/api/auth/slider/verify", ah(async (req, res) => {
+  const { challengeId, x } = req.body || {};
+  const r = await verifySlider(String(challengeId || ""), Number(x));
+  if (!r.ok) return fail(res, 400, r.error || "验证失败");
+  ok(res, { ticket: r.ticket });
+}));
 app.get("/api/auth/word", rateLimit(60, 60_000, "word"), ah(async (_req, res) => {
   ok(res, await createWordChallenge());
 }));

@@ -236,85 +236,142 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   );
 }
 
-// ---------- 滑块拼图验证 ----------
-// SW/SH：挑战生成坐标系（服务端口径）；SHD：前端展示高度（压扁），拼图块等比压扁以贴合背景凹槽
-// (点字验证尺寸见服务端 WORD_W/WORD_H)
-// 点字验证：点击图片中指定的汉字（按顺序）
-export function SliderCaptcha({ onTicket, resetKey }: { onTicket: (t: string) => void; resetKey: number }) {
-  const [ch, setCh] = useState<{ id: string; svg: string; targets: string[] } | null>(null);
-  const [clicks, setClicks] = useState<{ x: number; y: number }[]>([]);
+// ---------- 触发式滑块验证弹窗 ----------
+// 平时不在页面上占任何位置；提交时没 ticket 才弹出来，拖完自动续做刚才那次提交。
+// 每次打开都是一道新题；关掉后不留任何痕迹。
+export function SliderVerifyModal({ open, onClose, onTicket }: {
+  open: boolean; onClose: () => void; onTicket: (t: string) => void;
+}) {
+  const [ch, setCh] = useState<{ id: string; bg: string; piece: string; y: number } | null>(null);
+  const [x, setX] = useState(0);
+  const [dragging, setDragging] = useState(false);
   const [state, setState] = useState<"idle" | "ok" | "err">("idle");
   const [msg, setMsg] = useState("");
-  const imgRef = useRef<HTMLImageElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [stageW, setStageW] = useState(0);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const xRef = useRef(0);
+  const dragRef = useRef<{ startX: number; startPos: number } | null>(null);
+  const okTimer = useRef<number | null>(null);
+  const openRef = useRef(open);
+  useEffect(() => { openRef.current = open; }, [open]);
 
   const load = useCallback(async () => {
-    setClicks([]); setState("idle"); setMsg("");
+    xRef.current = 0; setX(0); setState("idle"); setMsg(""); setBusy(false);
     try {
-      const d = await api.get<{ id: string; svg: string; targets: string[] }>("/api/auth/word");
+      const d = await api.get<{ id: string; bg: string; piece: string; y: number }>("/api/auth/slider");
       setCh(d);
     } catch { setMsg("验证图加载失败，请刷新"); }
   }, []);
-  useEffect(() => { void load(); }, [load, resetKey]);
+
+  // 每次打开拉一道新题；关掉清掉
+  useEffect(() => {
+    if (open) void load();
+    else setCh(null);
+    return () => { if (okTimer.current) { clearTimeout(okTimer.current); okTimer.current = null; } };
+  }, [open, load]);
+
+  // 量拼图区宽度，算拼图块缩放
+  useEffect(() => {
+    if (!open) return;
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => setStageW(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, ch]);
+
+  // Esc 只关滑块弹窗（capture 先拦住，不让底下的登录弹窗也关掉）
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.stopPropagation(); onClose(); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
 
   const uri = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
-  const onImgClick = (e: React.MouseEvent) => {
-    if (state === "ok" || !ch) return;
-    const img = imgRef.current;
-    if (!img) return;
-    const r = img.getBoundingClientRect();
-    // 转为 SVG viewBox 坐标（300x110）
-    const sx = ((e.clientX - r.left) / r.width) * 300;
-    const sy = ((e.clientY - r.top) / r.height) * 110;
-    const next = [...clicks, { x: Math.round(sx), y: Math.round(sy) }];
-    setClicks(next);
-    // 点够目标字数后自动提交
-    if (next.length >= ch.targets.length) {
-      void submit(next);
-    }
+  const scale = stageW > 0 ? stageW / 320 : 1;
+  const pieceW = 44 * scale;
+  const maxX = Math.max(0, stageW - Math.max(pieceW, 44));
+
+  const startDrag = (e: React.PointerEvent) => {
+    if (state === "ok" || busy || !ch) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragRef.current = { startX: e.clientX, startPos: xRef.current };
+    setDragging(true);
+  };
+  const moveDrag = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d || !dragging) return;
+    const nx = Math.min(maxX, Math.max(0, d.startPos + (e.clientX - d.startX)));
+    xRef.current = nx; setX(nx);
+  };
+  const endDrag = () => {
+    if (!dragging) return;
+    setDragging(false);
+    dragRef.current = null;
+    void submit(xRef.current);
   };
 
-  const submit = async (pts: { x: number; y: number }[]) => {
-    if (!ch) return;
+  const submit = async (dispX: number) => {
+    if (!ch || busy) return;
+    setBusy(true); setMsg("验证中…");
     try {
-      const d = await api.post<{ ticket: string }>("/api/auth/word/verify", { challengeId: ch.id, points: pts });
+      const el = stageRef.current;
+      const s = el && el.clientWidth > 0 ? el.clientWidth / 320 : scale;
+      const d = await api.post<{ ticket: string }>("/api/auth/slider/verify", { challengeId: ch.id, x: Math.round(dispX / s) });
       setState("ok"); setMsg("验证通过");
-      onTicket(d.ticket);
+      // 亮一下通过态再交票据、关弹窗续提交；若中途已关掉就不续做了
+      okTimer.current = window.setTimeout(() => {
+        okTimer.current = null;
+        if (openRef.current) onTicket(d.ticket);
+      }, 400);
     } catch (e) {
       setState("err"); setMsg((e as Error).message);
+      setBusy(false);
       setTimeout(() => void load(), 900);
     }
   };
 
-  const undo = () => {
-    if (state === "ok") return;
-    setClicks(clicks.slice(0, -1));
-  };
-
+  if (!open) return null;
   return (
-    <div className="word-wrap">
-      <div className="word-hint">
-        请依次点击图中的 <strong className="word-targets">{ch?.targets.join("、")}</strong>
-      </div>
-      <div className="word-stage" style={{ position: "relative", aspectRatio: "300/110" }}>
-        {ch && <img ref={imgRef} className="word-bg" src={uri(ch.svg)} alt="点字验证图" draggable={false}
-          onClick={onImgClick} style={{ width: "100%", display: "block", cursor: "crosshair" }} />}
-        {clicks.map((p, i) => (
-          <span key={i} className="word-mark"
-            style={{ left: `${(p.x / 300) * 100}%`, top: `${(p.y / 110) * 100}%` }}>{i + 1}</span>
-        ))}
-        {state === "ok" && <div className="slider-ok">✓ 验证通过</div>}
-      </div>
-      <div className="slider-foot">
-        <span className={state === "err" ? "err-text" : "muted tiny"}>
-          {msg || (clicks.length > 0 ? `已点 ${clicks.length}/${ch?.targets.length || 0}，点错可撤销` : " ")}
-        </span>
-        <span>
-          {clicks.length > 0 && state !== "ok" && (
-            <button type="button" className="text-btn" onClick={undo} style={{ marginRight: 8 }}>撤销</button>
-          )}
-          <button type="button" className="text-btn" onClick={() => void load()}>换一张</button>
-        </span>
+    <div className="slider-verify-overlay" onClick={onClose}>
+      <div className="slider-verify-panel" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+        <div className="modal-head">
+          <h3>滑块验证</h3>
+          <button className="icon-btn" onClick={onClose} aria-label="关闭">✕</button>
+        </div>
+        <div className="modal-body">
+          <div className="slider-wrap">
+            <div ref={stageRef} className="slider-stage" style={{ aspectRatio: "320/120" }}>
+              {ch && <img className="slider-bg" src={uri(ch.bg)} alt="滑块验证图" draggable={false} />}
+              {ch && (
+                <img className="slider-piece" src={uri(ch.piece)} alt="" draggable={false}
+                  style={{ width: pieceW, height: pieceW, left: x, top: ch.y * scale, touchAction: "none" }}
+                  onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} />
+              )}
+              {state === "ok" && <div className="slider-ok">✓ 验证通过</div>}
+            </div>
+            <div className="slider-track">
+              <div className="slider-fill" style={{ width: x > 0 ? x + 22 : 0 }} />
+              {state !== "ok" && x === 0 && <div className="slider-hint">向右拖动滑块完成验证</div>}
+              <div className="slider-handle" style={{ left: x }}
+                onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
+                <span aria-hidden>››</span>
+              </div>
+            </div>
+            <div className="slider-foot">
+              <span className={state === "err" ? "err-text" : "muted tiny"}>{msg || " "}</span>
+              {state !== "ok" && <button type="button" className="text-btn" onClick={() => void load()}>换一题</button>}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -334,7 +391,8 @@ function useCountdown() {
 export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClose: () => void; onAuthed: (u: UserInfo) => void }) {
   const [mode, setMode] = useState<"login" | "register" | "reset">("login");
   const [ticket, setTicket] = useState("");
-  const [sliderKey, setSliderKey] = useState(0);
+  const [sliderOpen, setSliderOpen] = useState(false);
+  const pendingRef = useRef<((t: string) => void) | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [account, setAccount] = useState("");
@@ -345,56 +403,68 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
   const [inviteCode, setInviteCode] = useState("");
   const cd = useCountdown();
 
-  const freshSlider = () => { setTicket(""); setSliderKey((k) => k + 1); };
-  const needTicket = () => {
-    if (!ticket) { setError("请先完成滑块验证"); return false; }
-    return true;
+  // 没 ticket 时弹滑块弹窗，拖完拿到 ticket 自动续做刚才那次提交
+  const withTicket = (action: (t: string) => void) => {
+    if (ticket) { action(ticket); return; }
+    pendingRef.current = action;
+    setSliderOpen(true);
   };
+  const onSliderTicket = (t: string) => {
+    setTicket(t);
+    setSliderOpen(false);
+    const a = pendingRef.current;
+    pendingRef.current = null;
+    a?.(t);
+  };
+  const closeSlider = () => { setSliderOpen(false); pendingRef.current = null; };
   const wrap = async (fn: () => Promise<void>) => {
     setBusy(true); setError("");
-    try { await fn(); } catch (e) { setError((e as Error).message); freshSlider(); } finally { setBusy(false); }
+    try { await fn(); } catch (e) { setError((e as Error).message); setTicket(""); } finally { setBusy(false); }
   };
 
   const sendCode = (purpose: "register" | "reset") => {
-    if (!needTicket()) return;
     const em = email.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) { setError("请先填写正确的邮箱"); return; }
-    void wrap(async () => {
-      await api.post("/api/auth/send-code", { email: em, purpose, ticket });
-      cd.start(); freshSlider();
-      setError("");
+    withTicket((t) => {
+      void wrap(async () => {
+        await api.post("/api/auth/send-code", { email: em, purpose, ticket: t });
+        cd.start(); setTicket("");
+        setError("");
+      });
     });
   };
 
   const submit = () => {
-    if (!needTicket()) return;
-    if (mode === "login") {
-      void wrap(async () => {
-        const d = await api.post<{ user: UserInfo }>("/api/auth/login", { account: account.trim(), password, ticket });
-        onAuthed(d.user); onClose();
-      });
-    } else if (mode === "register") {
-      void wrap(async () => {
-        const d = await api.post<{ user: UserInfo }>("/api/auth/register", { username: username.trim(), email: email.trim(), code: code.trim(), password, ticket, inviteCode: inviteCode.trim() });
-        onAuthed(d.user); onClose();
-      });
-    } else {
-      void wrap(async () => {
-        await api.post("/api/auth/reset-password", { email: email.trim(), code: code.trim(), password, ticket });
-        setMode("login"); setPassword(""); freshSlider();
-        setError("密码已重置，请用新密码登录");
-      });
-    }
+    withTicket((t) => {
+      if (mode === "login") {
+        void wrap(async () => {
+          const d = await api.post<{ user: UserInfo }>("/api/auth/login", { account: account.trim(), password, ticket: t });
+          onAuthed(d.user); onClose();
+        });
+      } else if (mode === "register") {
+        void wrap(async () => {
+          const d = await api.post<{ user: UserInfo }>("/api/auth/register", { username: username.trim(), email: email.trim(), code: code.trim(), password, ticket: t, inviteCode: inviteCode.trim() });
+          onAuthed(d.user); onClose();
+        });
+      } else {
+        void wrap(async () => {
+          await api.post("/api/auth/reset-password", { email: email.trim(), code: code.trim(), password, ticket: t });
+          setMode("login"); setPassword(""); setTicket("");
+          setError("密码已重置，请用新密码登录");
+        });
+      }
+    });
   };
 
   const oauthName = (p: string) => (p === "github" ? "GitHub" : p === "qq" ? "QQ" : p);
   const oauthIcon = (p: string) => (p === "github" ? <GithubIcon /> : p === "qq" ? <QQIcon /> : null);
   return (
+    <>
     <Modal title={mode === "login" ? "登录" : mode === "register" ? "注册" : "忘记密码"} onClose={onClose}>
       <div className="seg seg-fill" role="tablist">
-        <button className={mode === "login" ? "on" : ""} onClick={() => { setMode("login"); freshSlider(); setError(""); }}>登录</button>
-        {site.registerOpen && <button className={mode === "register" ? "on" : ""} onClick={() => { setMode("register"); freshSlider(); setError(""); }}>注册</button>}
-        <button className={mode === "reset" ? "on" : ""} onClick={() => { setMode("reset"); freshSlider(); setError(""); }}>忘记密码</button>
+        <button className={mode === "login" ? "on" : ""} onClick={() => { setMode("login"); setTicket(""); setError(""); }}>登录</button>
+        {site.registerOpen && <button className={mode === "register" ? "on" : ""} onClick={() => { setMode("register"); setTicket(""); setError(""); }}>注册</button>}
+        <button className={mode === "reset" ? "on" : ""} onClick={() => { setMode("reset"); setTicket(""); setError(""); }}>忘记密码</button>
       </div>
 
       {mode === "login" && (
@@ -432,7 +502,6 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
         </div>
       )}
 
-      <SliderCaptcha resetKey={sliderKey} onTicket={setTicket} />
       {error && <p className={error.includes("已重置") ? "ok-text" : "err-text"}>{error}</p>}
       <button className="btn btn-primary btn-block" disabled={busy} onClick={submit}>
         {busy ? "处理中…" : mode === "login" ? "登录" : mode === "register" ? "注册并登录" : "重置密码"}
@@ -449,6 +518,8 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
         </div>
       )}
     </Modal>
+    <SliderVerifyModal open={sliderOpen} onClose={closeSlider} onTicket={onSliderTicket} />
+    </>
   );
 }
 
