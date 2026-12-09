@@ -6,3 +6,6 @@ dist/
 .DS_Store
 data/
 storage/
+
+.edgeone/
+build/

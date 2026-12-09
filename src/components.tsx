@@ -58,7 +58,8 @@ export function PenIcon() {
 export function ChatIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" {...line}>
-      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z" />
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+      <path d="m22 7-10 6L2 7" />
     </svg>
   );
 }
@@ -66,7 +67,7 @@ export function ChatIcon() {
 export function BubbleIcon() {
   return (
     <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" focusable="false" {...line}>
-      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" />
     </svg>
   );
 }
@@ -89,11 +90,19 @@ export function PinIcon() {
   );
 }
 
+// ---------- 官方品牌图标（Simple Icons，CC0，填充式） ----------
 export function GithubIcon({ size = 16 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false" {...line}>
-      <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" />
-      <path d="M9 18c-4.51 2-5-2-7-2" />
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor">
+      <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+    </svg>
+  );
+}
+
+export function QQIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor">
+      <path d="M21.395 15.035a40 40 0 0 0-.803-2.264l-1.079-2.695c.001-.032.014-.562.014-.836C19.526 4.632 17.351 0 12 0S4.474 4.632 4.474 9.241c0 .274.013.804.014.836l-1.08 2.695a39 39 0 0 0-.802 2.264c-1.021 3.283-.69 4.643-.438 4.673.54.065 2.103-2.472 2.103-2.472 0 1.469.756 3.387 2.394 4.771-.612.188-1.363.479-1.845.835-.434.32-.379.646-.301.778.343.578 5.883.369 7.482.189 1.6.18 7.14.389 7.483-.189.078-.132.132-.458-.301-.778-.483-.356-1.233-.646-1.846-.836 1.637-1.384 2.393-3.302 2.393-4.771 0 0 1.563 2.537 2.103 2.472.251-.03.581-1.39-.438-4.673" />
     </svg>
   );
 }
@@ -254,9 +263,9 @@ export function SliderCaptcha({ onTicket, resetKey }: { onTicket: (t: string) =>
     const img = imgRef.current;
     if (!img) return;
     const r = img.getBoundingClientRect();
-    // 转为 SVG viewBox 坐标（300x140）
+    // 转为 SVG viewBox 坐标（300x110）
     const sx = ((e.clientX - r.left) / r.width) * 300;
-    const sy = ((e.clientY - r.top) / r.height) * 140;
+    const sy = ((e.clientY - r.top) / r.height) * 110;
     const next = [...clicks, { x: Math.round(sx), y: Math.round(sy) }];
     setClicks(next);
     // 点够目标字数后自动提交
@@ -287,12 +296,12 @@ export function SliderCaptcha({ onTicket, resetKey }: { onTicket: (t: string) =>
       <div className="word-hint">
         请依次点击图中的 <strong className="word-targets">{ch?.targets.join("、")}</strong>
       </div>
-      <div className="word-stage" style={{ position: "relative", aspectRatio: "300/140" }}>
+      <div className="word-stage" style={{ position: "relative", aspectRatio: "300/110" }}>
         {ch && <img ref={imgRef} className="word-bg" src={uri(ch.svg)} alt="点字验证图" draggable={false}
           onClick={onImgClick} style={{ width: "100%", display: "block", cursor: "crosshair" }} />}
         {clicks.map((p, i) => (
           <span key={i} className="word-mark"
-            style={{ left: `${(p.x / 300) * 100}%`, top: `${(p.y / 140) * 100}%` }}>{i + 1}</span>
+            style={{ left: `${(p.x / 300) * 100}%`, top: `${(p.y / 110) * 100}%` }}>{i + 1}</span>
         ))}
         {state === "ok" && <div className="slider-ok">✓ 验证通过</div>}
       </div>
@@ -379,6 +388,7 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
   };
 
   const oauthName = (p: string) => (p === "github" ? "GitHub" : p === "qq" ? "QQ" : p);
+  const oauthIcon = (p: string) => (p === "github" ? <GithubIcon /> : p === "qq" ? <QQIcon /> : null);
   return (
     <Modal title={mode === "login" ? "登录" : mode === "register" ? "注册" : "忘记密码"} onClose={onClose}>
       <div className="seg seg-fill" role="tablist">
@@ -433,7 +443,7 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
           <div className="oauth-divider"><span>第三方登录</span></div>
           <div className="oauth-btns">
             {site.oauthProviders.map((p) => (
-              <a key={p} className="btn btn-ghost" href={`/api/auth/oauth/${p}/start`}>使用 {oauthName(p)} 登录</a>
+              <a key={p} className="btn btn-ghost" href={`/api/auth/oauth/${p}/start`}>{oauthIcon(p)}{oauthName(p)}登录</a>
             ))}
           </div>
         </div>
@@ -606,7 +616,7 @@ export function ShareDialog({ note, brand, onClose }: { note: NoteInfo; brand?: 
             <button type="button" className="btn btn-ghost" onClick={() => void copy()}>{copied ? "已复制" : "复制"}</button>
           </div>
           <div className="share-foot-row">
-            <span className="muted tiny">任何人凭此链接可查看{note.visibility === "private" ? "这篇私密独白" : "这篇独白"}</span>
+            <span className="muted tiny">任何人凭此链接可查看{note.visibility === "private" ? "这篇私密笔记" : "这篇笔记"}</span>
             {info.isAuthor && <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => void reset()}>重置链接</button>}
           </div>
         </>

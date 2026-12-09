@@ -1,13 +1,13 @@
-/* NotePro —— Memos 式暖调视觉：暖米底 + 近白暖卡面 + 统一小圆角，明暗双主题成对定义 */
+/* NotePro —— 纯白日间视觉：纯白底 + 纯白卡面 + 统一小圆角，明暗双主题成对定义 */
 :root {
   --footer-h: 52px;
   --accent: #1a73e8; --accent-dark: #1765cc; --accent-soft: #e8f0fe; --on-accent: #ffffff; --red: #d93025; --green: #188038;
-  --bg: #f6f3ec; --card: #fffdf8; --surface: #f1ecdf; --surface2: #eae4d3;
-  --text: #36332c; --muted: #8a8375; --border: #e6e0cf;
-  --code-bg: #f1ecdf;
+  --bg: #ffffff; --card: #ffffff; --surface: #f5f5f5; --surface2: #eeeeee;
+  --text: #202124; --muted: #5f6368; --border: #e0e0e0;
+  --code-bg: #f5f5f5;
   --r-card: 10px; --r-ctl: 7px; --r-pop: 12px; --r-img: 6px;
-  --shadow-card: 0 1px 2px rgba(84, 72, 50, .05), 0 4px 16px rgba(84, 72, 50, .05);
-  --shadow-pop: 0 10px 34px rgba(64, 54, 36, .22);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, .05), 0 4px 16px rgba(0, 0, 0, .05);
+  --shadow-pop: 0 10px 34px rgba(0, 0, 0, .22);
   color-scheme: light;
 }
 [data-theme="dark"] {
@@ -40,13 +40,16 @@ img { max-width: 100%; }
 .app { min-height: 100vh; display: flex; flex-direction: column; }
 .container { flex: 1; width: 100%; max-width: 1120px; margin: 0 auto; padding: 20px 16px calc(var(--footer-h) + env(safe-area-inset-bottom) + 24px); min-width: 0; }
 
-/* 顶栏 */
+/* 顶栏：外壳通栏（背景与底边），内容收进与内容栏同宽的居中容器，左右与内容栏对齐 */
 .topbar {
-  position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  padding: 10px 16px; background: var(--bg); border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 40; padding: 10px 0; background: var(--bg); border-bottom: 1px solid var(--border);
   /* iOS 滚动时 sticky/fixed 栏若与滚动内容同合成层，背景会被透出卡片；强制独立合成层 */
   -webkit-transform: translateZ(0); transform: translateZ(0);
   -webkit-backface-visibility: hidden; backface-visibility: hidden;
+}
+.topbar-inner {
+  width: 100%; max-width: 1120px; margin: 0 auto; padding: 0 16px;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
 }
 /* 搜索弹出条（顶栏第二行整条展开） */
 .search-bar { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -303,7 +306,7 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .note-card-foot { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
 .foot-env { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 13px; min-width: 0; }
 .note-card-foot .foot-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
-/* 通用底部分栏：左信息右操作（详情页、我的独白） */
+/* 通用底部分栏：左信息右操作（详情页、我的笔记） */
 .foot-split { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .foot-split .foot-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .my-note-item .foot-split { margin-top: 10px; }
@@ -367,7 +370,7 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .modal-wide { max-width: 720px; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border); }
 .modal-head h3 { font-size: 17px; }
-.modal-body { padding: 16px 18px 20px; display: flex; flex-direction: column; gap: 12px; }
+.modal-body { padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 12px; }
 
 /* 分享弹窗与独立分享页 */
 .share-link-row { display: flex; gap: 8px; }
@@ -402,7 +405,7 @@ label.check input { width: auto; }
 
 /* 滑块 */
 .slider-wrap { display: flex; flex-direction: column; gap: 6px; width: 100%; }
-.word-wrap { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.word-wrap { display: flex; flex-direction: column; gap: 4px; width: 100%; }
 .word-hint { font-size: 14px; color: var(--text); }
 .word-targets { color: var(--accent); font-size: 16px; letter-spacing: 2px; }
 .word-stage { position: relative; width: 100%; border: 1px solid var(--border); border-radius: var(--r-ctl); overflow: hidden; background: var(--surface); }
@@ -572,7 +575,7 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
   .container { padding: 14px 10px calc(var(--footer-h) + env(safe-area-inset-bottom) + 20px); }
   .user-chip span { display: none; }
   .icon-btn.menu-btn { display: inline-flex; }
-  /* 移动端顶栏精简：搜索/主题/独白/头像/游客登录注册全部收进抽屉，右侧只留登录后的笔 */
+  /* 移动端顶栏精简：搜索/主题/笔记/头像/游客登录注册全部收进抽屉，右侧只留登录后的笔 */
   .search-btn, .theme-btn, .compose-btn, .guest-btn, .user-menu-wrap { display: none !important; }
   /* 手机端：日历/标签由抽屉承载，信息流下方不再堆侧栏卡 */
   .home-layout .side { display: none; }
@@ -593,6 +596,8 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
 /* 桌面端（沿用全站 860px 断点）：Memos 式左栏 + 右主栏 */
 @media (min-width: 861px) {
   .pen-btn { display: none; }
+  /* 顶栏 logo 图自带约 4px 透明留白，视觉上左移 4px 与内容栏左缘对齐（只移图，不动布局与站名） */
+  .topbar .brand-logo { position: relative; left: -4px; }
   .home-layout { grid-template-columns: 280px minmax(0, 1fr); }
   .home-layout .feed { grid-column: 2; grid-row: 1; }
   .home-layout .side {
@@ -622,7 +627,7 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
 .back-top:hover { color: var(--accent); }
 
 /* 邀请码状态 */
-.tag-used { color: #8a8478; }
+.tag-used { color: #5f6368; }
 .tag-unused { color: #2b8a3e; font-weight: 600; }
 
 /* 私信 */
@@ -668,10 +673,3 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
 /* 正文视频 */
 .video-wrap { margin: 12px 0; }
 .video-wrap video, .note-content video, .markdown video { width: 100%; max-height: 480px; border-radius: 12px; background: #000; display: block; }
-
-/* 文件下载卡片 */
-.file-card { display: flex; align-items: center; gap: 10px; margin: 10px 0; padding: 10px 12px; background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; text-decoration: none; color: inherit; }
-.file-card:hover { border-color: var(--accent); }
-.file-ext { flex: none; min-width: 40px; text-align: center; padding: 4px 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 6px; }
-.file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
-.file-dl { flex: none; font-size: 12px; color: var(--accent); }

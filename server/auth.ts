@@ -1,15 +1,28 @@
 import type { Request, Response, NextFunction } from "express";
-import { db } from "./db.js";
+import { getDb, must, checkRateLimit } from "./db.js";
+import type { UserRow } from "./db.js";
 import { sha256, randomToken, maskEmail } from "./util.js";
 
-export interface UserRow {
-  id: number; username: string; email: string | null; password_hash: string | null;
-  nickname: string; avatar: string; signature: string; role: string; status: string; created_at: number;
-}
+export type { UserRow };
 
-export const getUserById = (id: number) => db.prepare("SELECT * FROM users WHERE id=?").get(id) as UserRow | undefined;
-export const getUserByUsername = (u: string) => db.prepare("SELECT * FROM users WHERE username=?").get(u) as UserRow | undefined;
-export const getUserByEmail = (e: string) => db.prepare("SELECT * FROM users WHERE email=?").get(e) as UserRow | undefined;
+export async function getUserById(id: number): Promise<UserRow | undefined> {
+  const row = (await must(
+    getDb().from("users").select("*").eq("id", id).maybeSingle(),
+  )) as UserRow | null;
+  return row ?? undefined;
+}
+export async function getUserByUsername(u: string): Promise<UserRow | undefined> {
+  const row = (await must(
+    getDb().from("users").select("*").eq("username", u).maybeSingle(),
+  )) as UserRow | null;
+  return row ?? undefined;
+}
+export async function getUserByEmail(e: string): Promise<UserRow | undefined> {
+  const row = (await must(
+    getDb().from("users").select("*").eq("email", e).maybeSingle(),
+  )) as UserRow | null;
+  return row ?? undefined;
+}
 
 export function publicUser(u: UserRow, self = false) {
   return {
@@ -27,10 +40,16 @@ export function publicUser(u: UserRow, self = false) {
 }
 
 // ---------- 会话（token 哈希存储，可按会话下线）----------
-export function createSession(req: Request, userId: number): string {
+export async function createSession(req: Request, userId: number): Promise<string> {
   const token = randomToken(32);
-  db.prepare("INSERT INTO sessions(user_id,token_hash,ua,ip,created_at,expires_at) VALUES(?,?,?,?,?,?)")
-    .run(userId, sha256(token), String(req.headers["user-agent"] || "").slice(0, 200), req.ip || "", Date.now(), Date.now() + 30 * 24 * 3600_000);
+  await must(getDb().from("sessions").insert({
+    user_id: userId,
+    token_hash: sha256(token),
+    ua: String(req.headers["user-agent"] || "").slice(0, 200),
+    ip: req.ip || "",
+    created_at: Date.now(),
+    expires_at: Date.now() + 30 * 24 * 3600_000,
+  }));
   return token;
 }
 export function parseCookies(req: Request): Record<string, string> {
@@ -47,53 +66,58 @@ export function setSessionCookie(res: Response, token: string) {
 export function clearSessionCookie(res: Response) {
   res.setHeader("Set-Cookie", "np_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
 }
-export function getSessionUser(req: Request): UserRow | null {
+export async function getSessionUser(req: Request): Promise<UserRow | null> {
   const token = parseCookies(req)["np_session"];
   if (!token) return null;
-  const row = db.prepare("SELECT user_id FROM sessions WHERE token_hash=? AND expires_at>?").get(sha256(token), Date.now()) as { user_id: number } | undefined;
+  const row = (await must(
+    getDb().from("sessions").select("user_id")
+      .eq("token_hash", sha256(token)).gt("expires_at", Date.now()).maybeSingle(),
+  )) as { user_id: number } | null;
   if (!row) return null;
-  const u = getUserById(row.user_id);
+  const u = await getUserById(row.user_id);
   if (!u || u.status !== "active") return null;
   return u;
 }
-export function destroySession(req: Request) {
+export async function destroySession(req: Request): Promise<void> {
   const token = parseCookies(req)["np_session"];
-  if (token) db.prepare("DELETE FROM sessions WHERE token_hash=?").run(sha256(token));
+  if (token) await must(getDb().from("sessions").delete().eq("token_hash", sha256(token)));
 }
-export function destroyOtherSessions(userId: number, req: Request) {
+export async function destroyOtherSessions(userId: number, req: Request): Promise<void> {
   const token = parseCookies(req)["np_session"];
-  if (token) db.prepare("DELETE FROM sessions WHERE user_id=? AND token_hash<>?").run(userId, sha256(token));
-  else db.prepare("DELETE FROM sessions WHERE user_id=?").run(userId);
+  if (token) {
+    await must(getDb().from("sessions").delete().eq("user_id", userId).neq("token_hash", sha256(token)));
+  } else {
+    await must(getDb().from("sessions").delete().eq("user_id", userId));
+  }
 }
-export function destroyAllSessions(userId: number) {
-  db.prepare("DELETE FROM sessions WHERE user_id=?").run(userId);
+export async function destroyAllSessions(userId: number): Promise<void> {
+  await must(getDb().from("sessions").delete().eq("user_id", userId));
 }
 
 export function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const u = getSessionUser(req);
-  if (!u) return res.status(401).json({ error: "请先登录" });
-  (req as Request & { user: UserRow }).user = u;
-  next();
+  getSessionUser(req).then((u) => {
+    if (!u) return res.status(401).json({ error: "请先登录" });
+    (req as Request & { user: UserRow }).user = u;
+    next();
+  }).catch(next);
 }
 export function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  const u = getSessionUser(req);
-  if (!u) return res.status(401).json({ error: "请先登录" });
-  if (u.role !== "admin") return res.status(403).json({ error: "需要管理员权限" });
-  (req as Request & { user: UserRow }).user = u;
-  next();
+  getSessionUser(req).then((u) => {
+    if (!u) return res.status(401).json({ error: "请先登录" });
+    if (u.role !== "admin") return res.status(403).json({ error: "需要管理员权限" });
+    (req as Request & { user: UserRow }).user = u;
+    next();
+  }).catch(next);
 }
 export const authedUser = (req: Request) => (req as Request & { user: UserRow }).user;
 
-// ---------- 简易限流（参考程序的限流口径：按 IP 在窗口内计数）----------
-const hits = new Map<string, { n: number; reset: number }>();
+// ---------- 限流（参考程序的限流口径：按 IP 在窗口内计数；计数进 PG，多实例共享）----------
 export function rateLimit(max: number, windowMs: number, keyPrefix = "") {
   return (req: Request, res: Response, next: NextFunction) => {
     const key = keyPrefix + (req.ip || "");
-    const now = Date.now();
-    let rec = hits.get(key);
-    if (!rec || rec.reset < now) { rec = { n: 0, reset: now + windowMs }; hits.set(key, rec); }
-    rec.n += 1;
-    if (rec.n > max) return res.status(429).json({ error: "请求过于频繁，请稍后再试" });
-    next();
+    checkRateLimit(key, max, Math.ceil(windowMs / 1000)).then((allowed) => {
+      if (!allowed) return res.status(429).json({ error: "请求过于频繁，请稍后再试" });
+      next();
+    }).catch(next);
   };
 }

@@ -1,10 +1,26 @@
 import { createHash, createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { env } from "./env.js";
 
-const SESSION_SECRET = process.env.SESSION_SECRET || "";
-if (!SESSION_SECRET && process.env.NODE_ENV === "production") {
-  console.warn("[warn] SESSION_SECRET 未设置：密钥加密与会话签名将使用不安全默认值，请在 .env 中配置。");
+// SESSION_SECRET 只在调用时读（import 时不读任何业务环境变量，见 env.ts）。
+// 派生密钥按密钥值缓存：密钥不变时复用，密钥变了（云函数 context.env 同步后）
+// 自动重新派生，不会用旧密钥加解密。
+let cachedSecret: string | null = null;
+let cachedEncKey: Buffer | null = null;
+function effectiveSecret(): string {
+  const s = env("SESSION_SECRET");
+  if (!s && env("NODE_ENV") === "production") {
+    console.warn("[warn] SESSION_SECRET 未设置：密钥加密与会话签名将使用不安全默认值，请在 .env 中配置。");
+  }
+  return s || "notepro-dev-secret-change-me";
 }
-const effectiveSecret = SESSION_SECRET || "notepro-dev-secret-change-me";
+function encKey(): Buffer {
+  const s = effectiveSecret();
+  if (cachedEncKey === null || cachedSecret !== s) {
+    cachedSecret = s;
+    cachedEncKey = scryptSync(s, "notepro-settings", 32);
+  }
+  return cachedEncKey;
+}
 
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export const randomToken = (bytes = 32) => randomBytes(bytes).toString("hex");
@@ -24,11 +40,10 @@ export function verifyPassword(pw: string, stored: string | null): boolean {
 }
 
 // ---- 秘密加密：SESSION_SECRET 经 scrypt 派生 AES-256-GCM 密钥（与工坊系列产品口径一致）----
-const encKey = scryptSync(effectiveSecret, "notepro-settings", 32);
 export function encryptSecret(plain: string): string {
   if (!plain) return "";
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", encKey, iv);
+  const cipher = createCipheriv("aes-256-gcm", encKey(), iv);
   const data = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
   return ["v1", iv.toString("base64"), cipher.getAuthTag().toString("base64"), data.toString("base64")].join(":");
 }
@@ -37,7 +52,7 @@ export function decryptSecret(stored: string): string {
   try {
     const [v, ivB, tagB, dataB] = stored.split(":");
     if (v !== "v1") return "";
-    const decipher = createDecipheriv("aes-256-gcm", encKey, Buffer.from(ivB, "base64"));
+    const decipher = createDecipheriv("aes-256-gcm", encKey(), Buffer.from(ivB, "base64"));
     decipher.setAuthTag(Buffer.from(tagB, "base64"));
     return Buffer.concat([decipher.update(Buffer.from(dataB, "base64")), decipher.final()]).toString("utf8");
   } catch {
@@ -58,7 +73,7 @@ export function parseTencentAddressComponent(ac: { province?: string; city?: str
 
 // ---- 签名（OAuth state / cookie）----
 export function sign(data: string): string {
-  return createHash("sha256").update(effectiveSecret + "|" + data).digest("hex").slice(0, 32);
+  return createHash("sha256").update(effectiveSecret() + "|" + data).digest("hex").slice(0, 32);
 }
 export function signPayload(obj: unknown): string {
   const body = Buffer.from(JSON.stringify(obj)).toString("base64url");

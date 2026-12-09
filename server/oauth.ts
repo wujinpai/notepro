@@ -1,5 +1,6 @@
-import { getSetting, setSetting } from "./db.js";
+import { getSettings, setSetting } from "./db.js";
 import { decryptSecret, encryptSecret } from "./util.js";
+import { env } from "./env.js";
 export { setSetting };
 
 export type Provider = "github" | "qq";
@@ -12,31 +13,42 @@ export interface ProviderConfig {
   hasSecret: boolean;
 }
 
-export function getProviderConfig(p: Provider): ProviderConfig {
-  const id = getSetting(`oauth_${p}_id`);
-  const secEnc = getSetting(`oauth_${p}_secret_enc`);
+// 纯函数：从一次取回的 settings Map 里拼配置（供 getProviderConfig 与
+// 一次读很多设置的调用方共用，避免每个 key 一次 HTTP 往返）
+export function providerEnabledFrom(s: Map<string, string>, p: Provider): boolean {
+  return (s.get(`oauth_${p}_enabled`) || "") === "1"
+    && !!s.get(`oauth_${p}_id`) && !!s.get(`oauth_${p}_secret_enc`);
+}
+export function providerConfigFrom(s: Map<string, string>, p: Provider): ProviderConfig {
+  const id = s.get(`oauth_${p}_id`) || "";
+  const secEnc = s.get(`oauth_${p}_secret_enc`) || "";
   return {
-    enabled: getSetting(`oauth_${p}_enabled`) === "1" && !!id && !!secEnc,
+    enabled: providerEnabledFrom(s, p),
     clientId: id,
     clientSecret: decryptSecret(secEnc),
     hasSecret: !!secEnc,
   };
 }
-export function saveProviderConfig(p: Provider, enabled: boolean, clientId: string, secretPlain: string | undefined) {
+
+export async function getProviderConfig(p: Provider): Promise<ProviderConfig> {
+  const s = await getSettings([`oauth_${p}_enabled`, `oauth_${p}_id`, `oauth_${p}_secret_enc`]);
+  return providerConfigFrom(s, p);
+}
+export async function saveProviderConfig(p: Provider, enabled: boolean, clientId: string, secretPlain: string | undefined) {
   // secretPlain 为 undefined 表示留空不改
-  setSetting(`oauth_${p}_enabled`, enabled ? "1" : "0");
-  setSetting(`oauth_${p}_id`, clientId);
-  if (secretPlain) setSetting(`oauth_${p}_secret_enc`, encryptSecret(secretPlain));
+  await setSetting(`oauth_${p}_enabled`, enabled ? "1" : "0");
+  await setSetting(`oauth_${p}_id`, clientId);
+  if (secretPlain) await setSetting(`oauth_${p}_secret_enc`, encryptSecret(secretPlain));
 }
 
 function githubBase() {
   return {
-    auth: process.env.OAUTH_GITHUB_BASE || "https://github.com",
-    api: process.env.OAUTH_GITHUB_API_BASE || "https://api.github.com",
+    auth: env("OAUTH_GITHUB_BASE", "https://github.com"),
+    api: env("OAUTH_GITHUB_API_BASE", "https://api.github.com"),
   };
 }
 function qqBase() {
-  return process.env.OAUTH_QQ_BASE || "https://graph.qq.com";
+  return env("OAUTH_QQ_BASE", "https://graph.qq.com");
 }
 
 export function authorizeUrl(p: Provider, cfg: ProviderConfig, redirectUri: string, state: string): string {
@@ -80,7 +92,7 @@ export async function exchangeProfile(p: Provider, cfg: ProviderConfig, code: st
       try {
         const j = JSON.parse(tokenText) as { error?: string; error_description?: string };
         if (j.error) detail = `（${j.error}${j.error_description ? "：" + j.error_description : ""}）`;
-      } catch { /* ignore */ }
+      } catch { /* fallthrough */ }
       throw new Error(`GitHub 授权失败：未取得 access_token${detail.slice(0, 200)}`);
     }
     const userText = await httpText(`${api}/user`, { headers: { Authorization: `Bearer ${access}`, "User-Agent": "NotePro" } });

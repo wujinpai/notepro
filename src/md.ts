@@ -1,6 +1,7 @@
-// 安全 Markdown 渲染：先转义全部 HTML，再按语法生成标签；链接/图片仅允许 http(s) 与站内 /uploads/
+// 安全 Markdown 渲染：先转义全部 HTML，再按语法生成标签；链接/图片仅允许 http(s)
+// （笔记图片为图床直链，头像/logo 由接口直接返回 /api/blob/... 路径，不经过正文渲染）
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const safeUrl = (u: string) => (/^(https?:\/\/|\/uploads\/)/i.test(u) ? u : "");
+const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : "");
 // 云盘分享链接转图片直链：share.jisu.cn/s/<token> → share.jisu.cn/api/s/<token>/pv
 // 仅对图片/视频生效，普通超链接不转（保留分享页）
 const cloudDirect = (u: string) => {
@@ -32,12 +33,6 @@ function inline(s: string): string {
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, t, url) => {
     const u = safeUrl(url);
     if (!u) return t;
-    // 本地上传文件渲染为下载卡片
-    if (/^\/uploads\/files\//i.test(u)) {
-      const name = String(t).replace(/^📎\s*/, "");
-      const ext = (u.split(".").pop() || "").toLowerCase().slice(0, 6);
-      return keep(`<a class="file-card" href="${u}" download><span class="file-ext">${esc(ext)}</span><span class="file-name">${name}</span><span class="file-dl">下载</span></a>`);
-    }
     return keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`);
   });
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -150,7 +145,7 @@ export function excerpt(content: string, n = 220): string {
     .replace(/\[\/color\]/gi, "")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, t, u) => {
-      const url = /^(https?:\/\/|\/uploads\/)/i.test(u) ? u : "";
+      const url = /^https?:\/\//i.test(u) ? u : "";
       return url ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${t}</a>` : t;
     })
     .replace(/[#>*`\-]/g, "")
@@ -207,10 +202,10 @@ export function firstImage(content: string): string {
   const m = (content || "").match(/!\[[^\]]*\]\(([^)\s]+)\)/);
   if (!m) return "";
   const u = cloudDirect(m[1]);
-  return /^(https?:\/\/|\/uploads\/)/i.test(u) ? u : "";
+  return /^https?:\/\//i.test(u) ? u : "";
 }
 
-// 正文全部图片 URL（按出现顺序，仅 http(s) 与站内 /uploads/，与渲染口径一致）
+// 正文全部图片 URL（按出现顺序，仅 http(s)，与渲染口径一致）
 export function imagesOf(content: string): string[] {
   const out: string[] = [];
   const re = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
@@ -218,7 +213,7 @@ export function imagesOf(content: string): string[] {
   const src = content || "";
   while ((m = re.exec(src))) {
     const u = cloudDirect(m[2]);
-    if (/^(https?:\/\/|\/uploads\/)/i.test(u) && !isVideoUrl(u)) out.push(u);
+    if (/^https?:\/\//i.test(u) && !isVideoUrl(u)) out.push(u);
   }
   return out;
 }

@@ -2,7 +2,7 @@
   "name": "notepro",
   "version": "1.0.0",
   "private": true,
-  "description": "NotePro 多用户笔记广场（React + Express + SQLite）",
+  "description": "NotePro 多用户笔记广场（React + Express + TypeScript，EdgeOne Pages + Cloud Functions + EdgeOne PostgreSQL）",
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.server.json && vite build",
@@ -10,9 +10,11 @@
     "dev:server": "tsx watch server/index.ts",
     "start": "node dist/server/index.js",
     "test": "node scripts/e2e.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.app.json"
+    "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.functions.json"
   },
   "dependencies": {
+    "@edgeone/makers-pg": "^0.0.2",
+    "@edgeone/pages-blob": "^0.0.21",
     "express": "^4.21.2",
     "html-to-image": "^1.11.13",
     "multer": "^2.0.1",

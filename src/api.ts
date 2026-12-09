@@ -16,7 +16,7 @@ export interface CommentInfo {
 export interface SiteInfo {
   name: string; subtitle: string; description: string; keywords: string; footer: string;
   icp: string; logo: string; accent: string; registerOpen: boolean; inviteOnly: boolean;
-  videoUpload: { enabled: boolean; maxMb: number }; fileUpload: { enabled: boolean; maxMb: number }; oauthProviders: string[];
+  videoUpload: { enabled: boolean; maxMb: number }; oauthProviders: string[];
 }
 
 // ---------- 主题强调色 ----------
@@ -59,11 +59,9 @@ export function applyAccent(hex: string): void {
   el.textContent = accentCss(hex);
 }
 
-// 首屏站点信息水合：优先服务端注入 index.html 的 window.__NP_SITE__，其次上次访问的本地缓存，
-// 都没有才返回 null（调用方先渲染中性占位，等 /api/site 回来再填真品牌，杜绝「己素/蓝 N」闪烁）
+// 首屏站点信息：只读上次访问的本地缓存，没有则返回 null（调用方先渲染中性占位，
+// 等 /api/site 回来再填真品牌；首帧品牌闪烁可接受，不再依赖服务端注入）
 export function bootSite(): SiteInfo | null {
-  const w = (window as unknown as { __NP_SITE__?: SiteInfo }).__NP_SITE__;
-  if (w && typeof w.name === "string") return w;
   try {
     const c = localStorage.getItem("np-site");
     if (c) {
@@ -108,6 +106,27 @@ export const api = {
     const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     if (!r.ok || data.ok === false) throw new Error(String(data.error || "上传失败"));
     return data as unknown as { path: string; url: string };
+  },
+  // 笔记内图片/视频：浏览器直传图床（己素图床），不经过本站 /api/upload。
+  // 1) 向本站换一次性上传 token；2) 直传图床；3) 回本站登记完成，正文用登记返回的 url。
+  async uploadToken(): Promise<{ token: string; uploadUrl: string; expiresIn: number }> {
+    return req<{ token: string; uploadUrl: string; expiresIn: number }>("POST", "/api/upload/token", {});
+  },
+  async uploadNoteMedia(file: File): Promise<{ url: string }> {
+    const { token, uploadUrl } = await api.uploadToken();
+    const fd = new FormData();
+    fd.append("file", file);
+    const r = await fetch(uploadUrl, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: fd });
+    const data = (await r.json().catch(() => ({}))) as {
+      code?: number; msg?: string;
+      data?: { url: string; path: string; thumbnailUrl: string; size: number; type: string; isVideo: boolean };
+    };
+    if (!r.ok || data.code !== 0 || !data.data) throw new Error(String(data.msg || "上传失败"));
+    const d = data.data;
+    const done = await req<{ ok: boolean; url: string }>("POST", "/api/upload/complete", {
+      url: d.url, path: d.path, thumbnailUrl: d.thumbnailUrl, size: d.size, type: d.type, isVideo: d.isVideo, name: file.name,
+    });
+    return { url: done.url };
   },
 };
 

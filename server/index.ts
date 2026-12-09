@@ -1,38 +1,53 @@
 import express from "express";
-import type { Request, Response } from "express";
+import type { Request, Response, NextFunction } from "express";
 import multer from "multer";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, copyFileSync, writeFileSync, readdirSync } from "node:fs";
-import { join, extname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { db, getSetting, setSetting, DATA_DIR, DB_PATH } from "./db.js";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { getStore } from "@edgeone/pages-blob";
+import { getDb, must, getSetting, getSettings, setSetting, deleteExpiredNotes, exportAllTables, importAllTables } from "./db.js";
+import type { UserRow, NoteRow, CommentRow, DmThreadRow } from "./db.js";
+import { env, envInt } from "./env.js";
 import { hashPassword, verifyPassword, sha256, encryptSecret, decryptSecret, verifyPayload, signPayload, maskEmail, randomToken, parseTencentAddressComponent, normalizeQweatherHost } from "./util.js";
 import { sendEmailCode, verifyEmailCode, createWordChallenge, verifyWord, consumeTicket, getSmtpConfig, sendMail } from "./mail.js";
 import {
   getUserById, getUserByUsername, getUserByEmail, publicUser, createSession, setSessionCookie, clearSessionCookie,
   getSessionUser, destroySession, destroyOtherSessions, destroyAllSessions, requireAuth, requireAdmin, authedUser, rateLimit, parseCookies,
 } from "./auth.js";
-import type { UserRow } from "./auth.js";
-import { PROVIDERS, getProviderConfig, saveProviderConfig, authorizeUrl, exchangeProfile } from "./oauth.js";
+import { PROVIDERS, getProviderConfig, saveProviderConfig, authorizeUrl, exchangeProfile, providerConfigFrom, providerEnabledFrom } from "./oauth.js";
 import type { Provider } from "./oauth.js";
 import { assertProxyTarget, fetchProxyImage, ProxyImageError, PROXY_TIMEOUT_MS } from "./proxy-image.js";
 import { getSsoConfig, saveSsoConfig, isRedirectAllowed, issueSsoCode, verifySsoCode } from "./sso.js";
+import { signUploadToken, saveImageRecord, deleteImageRecord, deleteImgbedFiles, imgbedUrlsOf, imgbedFileKey, IMGBED_UPLOAD_URL, IMGBED_F_PREFIX, UPLOAD_TOKEN_TTL_SEC } from "./imgbed.js";
 
-const app = express();
-const PORT = Number(process.env.PORT || 3001);
-const STORAGE_DIR = process.env.STORAGE_DIR || join(process.cwd(), "storage");
-const IMG_DIR = join(STORAGE_DIR, "images");
-mkdirSync(IMG_DIR, { recursive: true });
+export const app = express();
 
 app.set("trust proxy", true);
 app.use(express.json({ limit: "2mb" }));
-app.use("/uploads", express.static(STORAGE_DIR, { maxAge: "7d" }));
+
+// 异步路由统一包装：Express 4 不接 async handler 的 rejected promise，
+// 每个 async handler 都包一层 ah()，异常进统一错误中间件（文件末尾）。
+const ah = (fn: (req: Request, res: Response, next: NextFunction) => Promise<unknown>) =>
+  (req: Request, res: Response, next: NextFunction) => { fn(req, res, next).catch(next); };
+
+// LIKE 模式转义：% _ \ 前加反斜杠（与 SQL 里的 ESCAPE '\' 配套）
+const escapeLike = (s: string) => s.replace(/[%_\\]/g, (c) => `\\${c}`);
+// 服务器本地时区（与原来 SQLite date(…,'localtime') 同一口径），供 SQL 函数的日期换算用
+const localTz = () => {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
+};
 
 // 访客记录（对标参考程序的访客统计，仅记前台数据请求）
 app.use((req, _res, next) => {
   if (req.method === "GET" && (req.path === "/api/notes" || req.path === "/api/site")) {
     try {
-      db.prepare("INSERT INTO visits(ip,ua,path,created_at) VALUES(?,?,?,?)")
-        .run(req.ip || "", String(req.headers["user-agent"] || "").slice(0, 160), req.path, Date.now());
+      void must(getDb().from("visits").insert({
+        ip: req.ip || "",
+        ua: String(req.headers["user-agent"] || "").slice(0, 160),
+        path: req.path,
+        created_at: Date.now(),
+      })).catch(() => { /* ignore */ });
     } catch { /* ignore */ }
   }
   next();
@@ -42,81 +57,97 @@ const ok = (res: Response, data: unknown = {}) => res.json({ ok: true, ...(data 
 const fail = (res: Response, status: number, error: string) => res.status(status).json({ ok: false, error });
 
 // ---------- 站点公开信息 ----------
-function siteOrigin(req: Request): string {
-  const configured = getSetting("site_url");
+// 上传开关/上限的纯函数版（从一次取回的 settings Map 里读，供 sitePayload 用，
+// 避免每个 key 一次 HTTP 往返；异步包装版在上传区，供管理后台用）
+// 注意：真实上限是图床强制执行的 10MB 图片 / 50MB 视频；这里的 videoMaxMb
+// 只是展示性设置（1–50 夹取后存着），不再用于任何服务端校验；文件附件已取消。
+function videoEnabledFrom(s: Map<string, string>): boolean { return (s.get("upload_video_enabled") ?? "1") === "1"; }
+function videoMaxMbFrom(s: Map<string, string>): number { return Math.max(1, Math.min(50, Number(s.get("upload_video_max_mb") ?? "50") || 50)); }
+
+async function siteOrigin(req: Request): Promise<string> {
+  const configured = await getSetting("site_url");
   if (configured) return configured.replace(/\/$/, "");
   const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "http";
   return `${proto}://${req.headers.host}`;
 }
-function sitePayload() {
+async function sitePayload() {
+  // 一次取回全部用到的设置（一次 HTTP 往返），而不是每个 key 查一次
+  const s = await getSettings([
+    "site_name", "site_subtitle", "site_description", "site_keywords", "site_footer",
+    "site_icp", "site_logo", "site_accent", "site_register_open", "site_invite_only",
+    "oauth_show_login", "upload_video_enabled", "upload_video_max_mb",
+    "oauth_github_enabled", "oauth_github_id", "oauth_github_secret_enc",
+    "oauth_qq_enabled", "oauth_qq_id", "oauth_qq_secret_enc",
+  ]);
   const oauth: string[] = [];
-  for (const p of PROVIDERS) if (getProviderConfig(p).enabled && getSetting("oauth_show_login", "1") === "1") oauth.push(p);
+  for (const p of PROVIDERS) if (providerEnabledFrom(s, p) && (s.get("oauth_show_login") ?? "1") === "1") oauth.push(p);
   return {
-    name: getSetting("site_name", "己素"),
-    subtitle: getSetting("site_subtitle", "Jisu"),
-    description: getSetting("site_description", "己素 Jisu：多用户笔记广场，记录、分享与发现。"),
-    keywords: getSetting("site_keywords", "笔记,博客,己素,Jisu"),
-    footer: getSetting("site_footer", ""),
-    icp: getSetting("site_icp", "黔ICP备2026016351号-1"),
-    logo: getSetting("site_logo", ""),
-    accent: getSetting("site_accent", ""),
-    registerOpen: getSetting("site_register_open", "1") === "1",
-    inviteOnly: getSetting("site_invite_only", "0") === "1",
-    videoUpload: { enabled: videoUploadEnabled(), maxMb: Math.max(1, Math.min(100, Number(getSetting("upload_video_max_mb", "10")) || 10)) },
-    fileUpload: { enabled: fileUploadEnabled(), maxMb: Math.max(1, Math.min(100, Number(getSetting("upload_file_max_mb", "10")) || 10)) },
+    name: s.get("site_name") ?? "己素",
+    subtitle: s.get("site_subtitle") ?? "Jisu",
+    description: s.get("site_description") ?? "己素 Jisu：多用户笔记广场，记录、分享与发现。",
+    keywords: s.get("site_keywords") ?? "笔记,博客,己素,Jisu",
+    footer: s.get("site_footer") ?? "",
+    icp: s.get("site_icp") ?? "黔ICP备2026016351号-1",
+    logo: s.get("site_logo") ?? "",
+    accent: s.get("site_accent") ?? "",
+    registerOpen: (s.get("site_register_open") ?? "1") === "1",
+    inviteOnly: (s.get("site_invite_only") ?? "0") === "1",
+    videoUpload: { enabled: videoEnabledFrom(s), maxMb: videoMaxMbFrom(s) },
     oauthProviders: oauth,
   };
 }
-app.get("/api/site", (_req, res) => ok(res, sitePayload()));
+app.get("/api/site", ah(async (_req, res) => ok(res, await sitePayload())));
 
 // 标签页图标：站长已在后台上传 Logo 时用 Logo，未设置时退回随包默认图标（?v=2  bust 旧缓存）
 const DEFAULT_ICON = "/favicon-32.png?v=2";
-const effectiveIcon = (): string => getSetting("site_logo", "") || DEFAULT_ICON;
+const effectiveIcon = async (): Promise<string> => (await getSetting("site_logo", "")) || DEFAULT_ICON;
 
 // ---------- 滑块 ----------
-app.get("/api/auth/word", rateLimit(60, 60_000, "word"), (_req, res) => {
-  ok(res, createWordChallenge());
-});
-app.post("/api/auth/word/verify", (req, res) => {
+app.get("/api/auth/word", rateLimit(60, 60_000, "word"), ah(async (_req, res) => {
+  ok(res, await createWordChallenge());
+}));
+app.post("/api/auth/word/verify", ah(async (req, res) => {
   const { challengeId, points } = req.body || {};
-  const r = verifyWord(String(challengeId || ""), Array.isArray(points) ? points : []);
+  const r = await verifyWord(String(challengeId || ""), Array.isArray(points) ? points : []);
   if (!r.ok) return fail(res, 400, r.error || "验证失败");
   ok(res, { ticket: r.ticket });
-});
-function needTicket(req: Request, res: Response): boolean {
-  if (!consumeTicket(String(req.body?.ticket || ""))) { fail(res, 400, "验证无效或已过期，请重新验证"); return false; }
+}));
+async function needTicket(req: Request, res: Response): Promise<boolean> {
+  if (!(await consumeTicket(String(req.body?.ticket || "")))) { fail(res, 400, "验证无效或已过期，请重新验证"); return false; }
   return true;
 }
 
 // ---------- 邮箱验证码发送（注册 / 找回，未登录）----------
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-app.post("/api/auth/send-code", rateLimit(20, 60_000, "sendcode"), async (req, res) => {
-  if (!needTicket(req, res)) return;
+app.post("/api/auth/send-code", rateLimit(20, 60_000, "sendcode"), ah(async (req, res) => {
+  if (!(await needTicket(req, res))) return;
   const email = String(req.body?.email || "").trim().toLowerCase();
   const purpose = String(req.body?.purpose || "");
   if (!EMAIL_RE.test(email)) return fail(res, 400, "邮箱格式不正确");
   if (purpose === "register") {
-    if (getSetting("site_register_open", "1") !== "1" && Number((db.prepare("SELECT COUNT(*) c FROM users").get() as { c: number }).c) > 0)
+    // 站点有关闭注册时，已有用户才拦（首个用户永远可注册成为管理员）
+    const usersExist = ((await must(getDb().from("users").select("id").limit(1))) as { id: number }[]).length > 0;
+    if ((await getSetting("site_register_open", "1")) !== "1" && usersExist)
       return fail(res, 403, "站点已关闭注册");
-    if (getUserByEmail(email)) return fail(res, 409, "该邮箱已被注册");
+    if (await getUserByEmail(email)) return fail(res, 409, "该邮箱已被注册");
     const r = await sendEmailCode(email, "register");
     return r.ok ? ok(res) : fail(res, 429, r.error || "发送失败");
   }
   if (purpose === "reset") {
     // 不泄漏账号是否存在：不存在也返回统一成功
-    if (getUserByEmail(email)) {
+    if (await getUserByEmail(email)) {
       const r = await sendEmailCode(email, "reset");
       if (!r.ok && !r.error?.includes("过于频繁")) return fail(res, 500, r.error || "发送失败");
     }
     return ok(res);
   }
   return fail(res, 400, "验证码用途不正确");
-});
+}));
 
 // ---------- 注册 / 登录 / 找回 ----------
 const USERNAME_RE = /^[A-Za-z0-9_一-龥]{2,24}$/;
-app.post("/api/auth/register", rateLimit(20, 60_000, "register"), (req, res) => {
-  if (!needTicket(req, res)) return;
+app.post("/api/auth/register", rateLimit(20, 60_000, "register"), ah(async (req, res) => {
+  if (!(await needTicket(req, res))) return;
   const username = String(req.body?.username || "").trim();
   const email = String(req.body?.email || "").trim().toLowerCase();
   const code = String(req.body?.code || "").trim();
@@ -124,85 +155,79 @@ app.post("/api/auth/register", rateLimit(20, 60_000, "register"), (req, res) => 
   if (!USERNAME_RE.test(username)) return fail(res, 400, "用户名需为 2-24 位（字母、数字、下划线或中文）");
   if (!EMAIL_RE.test(email)) return fail(res, 400, "邮箱格式不正确");
   if (password.length < 6) return fail(res, 400, "密码至少 6 位");
-  if (getUserByUsername(username)) return fail(res, 409, "用户名已被占用");
-  if (getUserByEmail(email)) return fail(res, 409, "该邮箱已被注册");
-  if (!verifyEmailCode(email, "register", code)) return fail(res, 400, "邮箱验证码错误或已过期");
-  const count = (db.prepare("SELECT COUNT(*) c FROM users").get() as { c: number }).c;
-  const role = count === 0 ? "admin" : "user";
+  if (await getUserByUsername(username)) return fail(res, 409, "用户名已被占用");
+  if (await getUserByEmail(email)) return fail(res, 409, "该邮箱已被注册");
+  if (!(await verifyEmailCode(email, "register", code))) return fail(res, 400, "邮箱验证码错误或已过期");
+  const usersExist = ((await must(getDb().from("users").select("id").limit(1))) as { id: number }[]).length > 0;
+  const role = usersExist ? "user" : "admin";
   // 邀请码注册：开启后（且已有用户）必须提供未使用的邀请码，一个码对应一个用户
-  const inviteOnly = getSetting("site_invite_only", "0") === "1" && count > 0;
+  const inviteOnly = (await getSetting("site_invite_only", "0")) === "1" && usersExist;
   const inviteCode = String(req.body?.inviteCode || "").toUpperCase().trim();
-  let user: ReturnType<typeof getUserById>;
+  if (inviteOnly && !inviteCode) return fail(res, 400, "请填写邀请码");
+  let uid: number;
   try {
-    db.exec("BEGIN IMMEDIATE");
-    if (inviteOnly) {
-      if (!inviteCode) throw new Error("请填写邀请码");
-      const ic = db.prepare("SELECT code FROM invite_codes WHERE code=? AND used_at IS NULL").get(inviteCode) as { code: string } | undefined;
-      if (!ic) throw new Error("邀请码无效或已被使用");
-    }
-    const info = db.prepare("INSERT INTO users(username,email,password_hash,nickname,role,created_at) VALUES(?,?,?,?,?,?)")
-      .run(username, email, hashPassword(password), username, role, Date.now());
-    const uid = Number(info.lastInsertRowid);
-    if (inviteOnly) {
-      const r = db.prepare("UPDATE invite_codes SET used_at=?, used_by=? WHERE code=? AND used_at IS NULL").run(Date.now(), uid, inviteCode);
-      if (r.changes === 0) throw new Error("邀请码已被使用");
-    }
-    db.exec("COMMIT");
-    user = getUserById(uid)!;
+    // 插用户 + 消费邀请码由 SQL 函数 np_register_user 在一个事务里完成；
+    // 邀请码无效/已被使用时函数抛 invite_used，整体回滚。rpc 返回恒为数组。
+    const data = (await must(getDb().rpc("np_register_user", {
+      p_username: username, p_email: email, p_password_hash: hashPassword(password),
+      p_nickname: username, p_role: role,
+      p_invite_code: inviteOnly ? inviteCode : "", p_now: Date.now(),
+    }))) as number[];
+    uid = Number(data[0]);
   } catch (e) {
-    try { db.exec("ROLLBACK"); } catch { /* ignore */ }
     const msg = (e as Error).message;
-    if (msg === "请填写邀请码" || msg === "邀请码无效或已被使用" || msg === "邀请码已被使用") return fail(res, 400, msg);
+    if (msg.includes("invite_used")) return fail(res, 400, "邀请码无效或已被使用");
     throw e;
   }
-  setSessionCookie(res, createSession(req, user.id));
+  const user = (await getUserById(uid))!;
+  setSessionCookie(res, await createSession(req, user.id));
   ok(res, { user: publicUser(user, true) });
-});
+}));
 
-app.post("/api/auth/login", rateLimit(30, 60_000, "login"), (req, res) => {
-  if (!needTicket(req, res)) return;
+app.post("/api/auth/login", rateLimit(30, 60_000, "login"), ah(async (req, res) => {
+  if (!(await needTicket(req, res))) return;
   const account = String(req.body?.account || "").trim();
   const password = String(req.body?.password || "");
-  const user = account.includes("@") ? getUserByEmail(account.toLowerCase()) : getUserByUsername(account);
+  const user = account.includes("@") ? await getUserByEmail(account.toLowerCase()) : await getUserByUsername(account);
   if (!user || !verifyPassword(password, user.password_hash)) return fail(res, 401, "账号或密码不正确");
   if (user.status !== "active") return fail(res, 403, "账号已被禁用，请联系管理员");
-  setSessionCookie(res, createSession(req, user.id));
+  setSessionCookie(res, await createSession(req, user.id));
   ok(res, { user: publicUser(user, true) });
-});
+}));
 
-app.post("/api/auth/logout", (req, res) => { destroySession(req); clearSessionCookie(res); ok(res); });
+app.post("/api/auth/logout", ah(async (req, res) => { await destroySession(req); clearSessionCookie(res); ok(res); }));
 
-app.post("/api/auth/reset-password", rateLimit(20, 60_000, "reset"), (req, res) => {
-  if (!needTicket(req, res)) return;
+app.post("/api/auth/reset-password", rateLimit(20, 60_000, "reset"), ah(async (req, res) => {
+  if (!(await needTicket(req, res))) return;
   const email = String(req.body?.email || "").trim().toLowerCase();
   const code = String(req.body?.code || "").trim();
   const password = String(req.body?.password || "");
   if (password.length < 6) return fail(res, 400, "密码至少 6 位");
-  const user = getUserByEmail(email);
+  const user = await getUserByEmail(email);
   // 与发码口径一致：统一报错，不泄漏账号存在性
-  if (!user || !verifyEmailCode(email, "reset", code)) return fail(res, 400, "邮箱验证码错误或已过期");
-  db.prepare("UPDATE users SET password_hash=? WHERE id=?").run(hashPassword(password), user.id);
-  destroyAllSessions(user.id);
+  if (!user || !(await verifyEmailCode(email, "reset", code))) return fail(res, 400, "邮箱验证码错误或已过期");
+  await must(getDb().from("users").update({ password_hash: hashPassword(password) }).eq("id", user.id));
+  await destroyAllSessions(user.id);
   ok(res);
-});
+}));
 
-app.get("/api/auth/me", (req, res) => {
-  const u = getSessionUser(req);
+app.get("/api/auth/me", ah(async (req, res) => {
+  const u = await getSessionUser(req);
   if (!u) return fail(res, 401, "未登录");
   ok(res, { user: publicUser(u, true) });
-});
+}));
 
 // ---------- OAuth ----------
-function callbackUri(req: Request, p: Provider) {
-  return `${siteOrigin(req)}/api/auth/oauth/${p}/callback`;
+async function callbackUri(req: Request, p: Provider): Promise<string> {
+  return `${await siteOrigin(req)}/api/auth/oauth/${p}/callback`;
 }
 
 // OAuth 错误页：给可操作的中文指引（替代原来含糊的 alert 跳回首页）。
 // 真实环境最常见的失败是 GitHub 回来的 error=redirect_uri_mismatch —— 把「我们实际发出去的
 // redirect_uri」原样展示出来，管理员才能逐字核对平台侧的配置。
 const escAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-function oauthErrorPage(res: Response, title: string, lines: string[]) {
-  const name = escAttr(getSetting("site_name", "己素"));
+async function oauthErrorPage(res: Response, title: string, lines: string[]) {
+  const name = escAttr(await getSetting("site_name", "己素"));
   const body = lines.map((l) => `<p>${l}</p>`).join("");
   res.status(400).type("html").send(
     `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">` +
@@ -218,22 +243,22 @@ function oauthErrorPage(res: Response, title: string, lines: string[]) {
     `<a class="home" href="/">返回首页</a></div></body></html>`
   );
 }
-app.get("/api/auth/oauth/:provider/start", (req, res) => {
+app.get("/api/auth/oauth/:provider/start", ah(async (req, res) => {
   const p = req.params.provider as Provider;
   if (!PROVIDERS.includes(p)) return fail(res, 404, "不支持的第三方登录");
-  const cfg = getProviderConfig(p);
+  const cfg = await getProviderConfig(p);
   if (!cfg.enabled) return fail(res, 400, "该第三方登录未配置或未启用");
-  const me = getSessionUser(req);
+  const me = await getSessionUser(req);
   const bind = req.query.bind === "1" && me ? me.id : 0;
   const state = signPayload({ p, bind, t: Date.now() });
-  const uri = callbackUri(req, p);
+  const uri = await callbackUri(req, p);
   console.log(`[oauth] start provider=${p} bind=${bind} redirect_uri=${uri}`);
   res.redirect(authorizeUrl(p, cfg, uri, state));
-});
-app.get("/api/auth/oauth/:provider/callback", async (req, res) => {
+}));
+app.get("/api/auth/oauth/:provider/callback", ah(async (req, res) => {
   const p = req.params.provider as Provider;
   if (!PROVIDERS.includes(p)) return oauthErrorPage(res, "第三方登录失败", ["不支持的第三方登录。"]);
-  const uri = callbackUri(req, p);
+  const uri = await callbackUri(req, p);
   // 平台侧直接返回的错误（如 GitHub 的 redirect_uri_mismatch）：优先处理，别再报「授权被取消」
   const perr = String(req.query.error || "");
   if (perr) {
@@ -267,41 +292,51 @@ app.get("/api/auth/oauth/:provider/callback", async (req, res) => {
   }
   const code = String(req.query.code || "");
   if (!code) return oauthErrorPage(res, "未取得授权码", ["平台没有返回授权码，可能在授权页点了取消。", "请回到登录页重试。"]);
-  const cfg = getProviderConfig(p);
+  const cfg = await getProviderConfig(p);
   if (!cfg.enabled) return oauthErrorPage(res, "第三方登录失败", ["该第三方登录未配置或未启用。"]);
   try {
-    const profile = await exchangeProfile(p, cfg, code, callbackUri(req, p));
-    const existing = db.prepare("SELECT user_id FROM oauth_accounts WHERE provider=? AND openid=?").get(p, profile.openid) as { user_id: number } | undefined;
+    const profile = await exchangeProfile(p, cfg, code, await callbackUri(req, p));
+    const existing = (await must(
+      getDb().from("oauth_accounts").select("user_id").eq("provider", p).eq("openid", profile.openid).maybeSingle(),
+    )) as { user_id: number } | null;
     let user: UserRow | undefined;
     if (state.bind) {
-      user = getUserById(state.bind);
+      user = await getUserById(state.bind);
       if (!user) return oauthErrorPage(res, "绑定失败", ["发起绑定时的登录状态已失效。", "请重新登录后再到用户中心绑定第三方账号。"]);
       if (existing && existing.user_id !== user.id) return oauthErrorPage(res, "绑定失败", ["这个第三方账号已经绑定了其他用户。", "如需换绑，请先解绑原账号。"]);
       if (!existing) {
-        db.prepare("INSERT INTO oauth_accounts(user_id,provider,openid,unionid,provider_nickname,provider_avatar,created_at) VALUES(?,?,?,?,?,?,?)")
-          .run(user.id, p, profile.openid, profile.unionid, profile.nickname, profile.avatar, Date.now());
+        await must(getDb().from("oauth_accounts").insert({
+          user_id: user.id, provider: p, openid: profile.openid, unionid: profile.unionid,
+          provider_nickname: profile.nickname, provider_avatar: profile.avatar, created_at: Date.now(),
+        }));
       }
       return res.redirect("/#me/accounts");
     }
     if (existing) {
-      user = getUserById(existing.user_id);
+      user = await getUserById(existing.user_id);
       if (!user) return oauthErrorPage(res, "第三方登录失败", ["关联的用户账号不存在。"]);
     } else {
       // 自动建号：生成唯一用户名，不卡首次进入
       const base = (p === "github" ? "gh_" : "qq_") + (profile.nickname || profile.openid).replace(/[^A-Za-z0-9_一-龥]/g, "").slice(0, 16);
       let username = base || (p === "github" ? "gh_user" : "qq_user");
       let n = 1;
-      while (getUserByUsername(username)) username = `${base}${n++}`;
-      const count = (db.prepare("SELECT COUNT(*) c FROM users").get() as { c: number }).c;
-      const info = db.prepare("INSERT INTO users(username,email,password_hash,nickname,avatar,signature,role,created_at) VALUES(?,?,?,?,?,?,?,?)")
-        .run(username, profile.email && !getUserByEmail(profile.email.toLowerCase()) ? profile.email.toLowerCase() : null, null,
-          profile.nickname || username, profile.avatar || "", "", count === 0 ? "admin" : "user", Date.now());
-      user = getUserById(Number(info.lastInsertRowid))!;
-      db.prepare("INSERT INTO oauth_accounts(user_id,provider,openid,unionid,provider_nickname,provider_avatar,created_at) VALUES(?,?,?,?,?,?,?)")
-        .run(user.id, p, profile.openid, profile.unionid, profile.nickname, profile.avatar, Date.now());
+      while (await getUserByUsername(username)) username = `${base}${n++}`;
+      const usersExist = ((await must(getDb().from("users").select("id").limit(1))) as { id: number }[]).length > 0;
+      const emailLower = profile.email ? profile.email.toLowerCase() : "";
+      const email = emailLower && !(await getUserByEmail(emailLower)) ? emailLower : null;
+      user = (await must(
+        getDb().from("users").insert({
+          username, email, password_hash: null, nickname: profile.nickname || username,
+          avatar: profile.avatar || "", signature: "", role: usersExist ? "user" : "admin", created_at: Date.now(),
+        }).select("*").single(),
+      )) as UserRow;
+      await must(getDb().from("oauth_accounts").insert({
+        user_id: user.id, provider: p, openid: profile.openid, unionid: profile.unionid,
+        provider_nickname: profile.nickname, provider_avatar: profile.avatar, created_at: Date.now(),
+      }));
     }
     if (user.status !== "active") return oauthErrorPage(res, "账号已被禁用", ["该账号已被管理员禁用，请联系管理员。"]);
-    setSessionCookie(res, createSession(req, user.id));
+    setSessionCookie(res, await createSession(req, user.id));
     console.log(`[oauth] ok provider=${p} user=${user.id} bind=${state.bind ? 1 : 0}`);
     return res.redirect("/?oauth=ok");
   } catch (e) {
@@ -311,179 +346,234 @@ app.get("/api/auth/oauth/:provider/callback", async (req, res) => {
     const netHint = () => net ? "疑似服务器无法访问平台接口，请确认服务器网络可达 " + (p === "github" ? "github.com / api.github.com。" : "graph.qq.com。") : "";
     return oauthErrorPage(res, "第三方登录失败", [`${escAttr(emsg).slice(0, 400)}。`, netHint(), "请回到登录页重试；多次失败请联系管理员（日志搜 [oauth]）。"].filter(Boolean));
   }
-});
+}));
 
-// ---------- 上传 ----------
+// ---------- 上传：笔记内图片/视频直传图床 ----------
+// 旧的 POST /api/upload（multer 磁盘落盘 + /uploads 静态挂载）已删：
+// 云函数无持久磁盘，落盘不可用。笔记媒体走浏览器直传图床三步：
+// 1) POST /api/upload/token 换一次性 token；2) 浏览器直传图床；
+// 3) POST /api/upload/complete 回本站登记（写 media 行 + 图床画廊记录）。
+// 头像与 Logo 改走 EdgeOne Blob（见本节后半部分）。
+app.post("/api/upload/token", requireAuth, ah(async (req, res) => {
+  const token = signUploadToken(authedUser(req).id);
+  if (!token) return fail(res, 503, "图床服务端 token 未配置（IMGBED_SERVICE_TOKEN），无法签发上传 token");
+  ok(res, { token, uploadUrl: IMGBED_UPLOAD_URL, expiresIn: UPLOAD_TOKEN_TTL_SEC });
+}));
+app.post("/api/upload/complete", requireAuth, ah(async (req, res) => {
+  const b = req.body || {};
+  const url = String(b.url || "");
+  const path = String(b.path || "");
+  if (!url.startsWith(IMGBED_F_PREFIX)) return fail(res, 400, "url 不是有效的图床直链");
+  if (!path) return fail(res, 400, "缺少 path");
+  const u = authedUser(req);
+  const recordId = randomBytes(8).toString("hex");
+  const name = String(b.name || path.split("/").pop() || "file").slice(0, 120);
+  const size = Number.isFinite(Number(b.size)) ? Math.floor(Number(b.size)) : 0;
+  await must(getDb().from("media").insert({
+    user_id: u.id, filename: name, path, mime: String(b.type || ""),
+    size, created_at: Date.now(), imgbed_record_id: recordId,
+  }));
+  // 画廊记录失败只记日志，不阻断返回（media 行已落库，孤儿清理仍可按 recordId 删记录）
+  const thumb = String(b.thumbnailUrl || "");
+  await saveImageRecord({
+    id: recordId, name, url, ...(thumb ? { thumbnailUrl: thumb } : {}),
+    size, type: String(b.type || ""), isVideo: b.isVideo === true, createdAt: Date.now(),
+  });
+  ok(res, { url });
+}));
+
+// ---------- 头像与 Logo：EdgeOne Blob ----------
+// 只收图片，大小沿用原头像限制（5MB）；multipart 字段名与原来一致（"file"）。
+// getStore 只在请求处理里懒创建：普通 Node 下无 Pages 凭据会直接抛错，
+// 抓到就返回 503 并写明原因；应用启动与 import 绝不能调它。
+const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+const BLOB_STORE_NAME = "notepro-media";
+const BLOB_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const ALLOWED_IMG: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
-const ALLOWED_VIDEO: Record<string, string> = { "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov" };
-const ALLOWED_FILE: Record<string, string> = {
-  "application/pdf": "pdf",
-  "application/msword": "doc",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
-  "application/vnd.ms-excel": "xls",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
-  "application/vnd.ms-powerpoint": "ppt",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
-  "text/plain": "txt",
-  "application/zip": "zip",
-  "application/x-rar-compressed": "rar",
-  "application/x-7z-compressed": "7z",
-};
-const VIDEO_DIR = join(STORAGE_DIR, "videos");
-const FILE_DIR = join(STORAGE_DIR, "files");
-if (!existsSync(VIDEO_DIR)) mkdirSync(VIDEO_DIR, { recursive: true });
-if (!existsSync(FILE_DIR)) mkdirSync(FILE_DIR, { recursive: true });
-const videoUploadEnabled = () => getSetting("upload_video_enabled", "1") === "1";
-const fileUploadEnabled = () => getSetting("upload_file_enabled", "1") === "1";
-const videoMaxBytes = () => {
-  const mb = Math.max(1, Math.min(100, Number(getSetting("upload_video_max_mb", "10")) || 10));
-  return mb * 1024 * 1024;
-};
-const fileMaxBytes = () => {
-  const mb = Math.max(1, Math.min(100, Number(getSetting("upload_file_max_mb", "10")) || 10));
-  return mb * 1024 * 1024;
-};
-const uploadDest = (mimetype: string) => mimetype.startsWith("video/") ? VIDEO_DIR : mimetype.startsWith("image/") ? IMG_DIR : FILE_DIR;
-const uploadUrlPrefix = (mimetype: string) => mimetype.startsWith("video/") ? "/uploads/videos/" : mimetype.startsWith("image/") ? "/uploads/images/" : "/uploads/files/";
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, file, cb) => cb(null, uploadDest(file.mimetype)),
-    filename: (_req, file, cb) => {
-      const ext = ALLOWED_IMG[file.mimetype] || ALLOWED_VIDEO[file.mimetype] || ALLOWED_FILE[file.mimetype] || "bin";
-      cb(null, `${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${ext}`);
-    },
-  }),
-  limits: { fileSize: 100 * 1024 * 1024 }, // 绝对上限防滥用，真实限制在 handleUpload 按配置校验
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: AVATAR_MAX_BYTES },
   fileFilter: (_req, file, cb) => {
-    const ext = extname(file.originalname).toLowerCase().replace(".", "");
-    if (ALLOWED_IMG[file.mimetype] && ["png", "jpg", "jpeg", "gif", "webp"].includes(ext)) cb(null, true);
-    else if (ALLOWED_VIDEO[file.mimetype] && ["mp4", "webm", "mov"].includes(ext)) {
-      if (!videoUploadEnabled()) cb(new Error("视频上传已关闭"));
-      else cb(null, true);
-    }
-    else if (ALLOWED_FILE[file.mimetype] && ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "zip", "rar", "7z"].includes(ext)) {
-      if (!fileUploadEnabled()) cb(new Error("文件上传已关闭"));
-      else cb(null, true);
-    }
-    else cb(new Error("仅支持 PNG/JPG/GIF/WebP 图片、MP4/WebM/MOV 视频及常用文档"));
+    if (ALLOWED_IMG[file.mimetype]) cb(null, true);
+    else cb(new Error("仅支持 PNG/JPG/GIF/WebP 图片"));
   },
 });
-function handleUpload(req: Request, res: Response, kind: "note" | "avatar" | "site") {
-  if (!req.file) return fail(res, 400, "未收到文件");
-  const isVideo = req.file.mimetype.startsWith("video/");
-  const isFile = !isVideo && !req.file.mimetype.startsWith("image/");
-  // 头像/站点 Logo 不接受视频和文件
-  if ((isVideo || isFile) && kind !== "note") {
-    try { unlinkSync(req.file.path); } catch { /* ignore */ }
-    return fail(res, 400, "此处仅支持图片");
+// Blob 不可用时抛出的错统一转 503（本地 node / 未配 Blob 凭据时可预期）
+class BlobUnavailableError extends Error {}
+function blobStore() {
+  try {
+    return getStore(BLOB_STORE_NAME);
+  } catch (e) {
+    throw new BlobUnavailableError(`Blob 存储不可用：${(e as Error).message}`);
   }
-  const maxBytes = isVideo ? videoMaxBytes() : isFile ? fileMaxBytes() : 5 * 1024 * 1024;
-  if (req.file.size > maxBytes) {
-    try { unlinkSync(req.file.path); } catch { /* ignore */ }
-    return fail(res, 400, `文件超过 ${(maxBytes / 1024 / 1024).toFixed(0)}MB 限制`);
-  }
-  const rel = `${uploadUrlPrefix(req.file.mimetype)}${req.file.filename}`;
-  db.prepare("INSERT INTO media(user_id,filename,path,mime,size,created_at) VALUES(?,?,?,?,?,?)")
-    .run(authedUser(req).id, req.file.filename, rel, req.file.mimetype, req.file.size, Date.now());
-  if (kind === "avatar") db.prepare("UPDATE users SET avatar=? WHERE id=?").run(rel, authedUser(req).id);
-  if (kind === "site") setSetting("site_logo", rel);
-  ok(res, { path: rel, url: rel, size: req.file.size });
 }
 const uploadErr = (err: unknown, _req: Request, res: Response, next: (e?: unknown) => void) => {
-  if (err) return fail(res, 400, (err as Error).message || "上传失败");
-  next();
+  if (!err) return next();
+  if (err instanceof BlobUnavailableError) return fail(res, 503, err.message);
+  return fail(res, 400, (err as Error).message || "上传失败");
 };
-app.post("/api/upload", requireAuth, upload.single("file"), uploadErr, (req: Request, res: Response) => handleUpload(req, res, "note"));
+const AVATAR_PREFIX = "/api/blob/avatars/";
+const LOGO_PREFIX = "/api/blob/site/";
+const blobKeyOf = (value: string, prefix: string): string | null =>
+  value.startsWith(prefix) ? value.slice(prefix.length) : null;
+// Buffer（可能来自池化内存）转精确的 ArrayBuffer：Blob 的 set 不接受 Buffer 类型
+const toArrayBuffer = (buf: Buffer): ArrayBuffer =>
+  buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+async function deleteBlobQuietly(key: string): Promise<void> {
+  try { await blobStore().delete(key); } catch (e) { console.warn(`[blob] 删除旧文件失败 ${key}：${(e as Error).message}`); }
+}
+app.post("/api/me/avatar", requireAuth, imageUpload.single("file"), uploadErr, ah(async (req, res) => {
+  if (!req.file) return fail(res, 400, "未收到文件");
+  const u = authedUser(req);
+  const ext = ALLOWED_IMG[req.file.mimetype] || "png";
+  const file = `${u.id}-${Date.now()}.${ext}`;
+  const me = await getUserById(u.id);
+  const oldKey = me?.avatar ? blobKeyOf(me.avatar, AVATAR_PREFIX) : null;
+  await blobStore().set(`avatars/${file}`, toArrayBuffer(req.file.buffer), { cacheControl: BLOB_CACHE_CONTROL });
+  await must(getDb().from("users").update({ avatar: `${AVATAR_PREFIX}${file}` }).eq("id", u.id));
+  if (oldKey && oldKey !== file) await deleteBlobQuietly(`avatars/${oldKey}`);
+  ok(res, { path: `${AVATAR_PREFIX}${file}`, url: `${AVATAR_PREFIX}${file}`, size: req.file.size });
+}));
+app.post("/api/admin/logo", requireAdmin, imageUpload.single("file"), uploadErr, ah(async (req, res) => {
+  if (!req.file) return fail(res, 400, "未收到文件");
+  const ext = ALLOWED_IMG[req.file.mimetype] || "png";
+  const file = `logo.${ext}`;
+  const oldLogo = await getSetting("site_logo", "");
+  const oldKey = blobKeyOf(oldLogo, LOGO_PREFIX);
+  await blobStore().set(`site/${file}`, toArrayBuffer(req.file.buffer), { cacheControl: BLOB_CACHE_CONTROL });
+  await setSetting("site_logo", `${LOGO_PREFIX}${file}`);
+  if (oldKey && oldKey !== file) await deleteBlobQuietly(`site/${oldKey}`);
+  ok(res, { path: `${LOGO_PREFIX}${file}`, url: `${LOGO_PREFIX}${file}`, size: req.file.size });
+}));
+
+// Blob 回读：按扩展名设 Content-Type（不依赖 set 时的 contentType，类型里没有）；
+// Cache-Control 按存入时的值回（getMetadata 拿不到时回退到存入时的常量）；key 不存在返回 404。
+const BLOB_MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+async function serveBlob(req: Request, res: Response, dir: "avatars" | "site"): Promise<void> {
+  const file = String(req.params.file || "");
+  if (!file || file.includes("/") || file.includes("\\") || file.includes("..")) { fail(res, 400, "文件路径无效"); return; }
+  let store;
+  try {
+    store = blobStore();
+  } catch (e) {
+    if (e instanceof BlobUnavailableError) { fail(res, 503, e.message); return; }
+    throw e;
+  }
+  let buf: ArrayBuffer | null;
+  try {
+    buf = await store.get(`${dir}/${file}`, { type: "arrayBuffer" });
+  } catch (e) {
+    fail(res, 503, `Blob 存储不可用：${(e as Error).message}`);
+    return;
+  }
+  if (!buf) { fail(res, 404, "文件不存在"); return; }
+  let cacheControl = BLOB_CACHE_CONTROL;
+  try {
+    const meta = await store.getMetadata(`${dir}/${file}`);
+    if (meta?.cacheControl) cacheControl = meta.cacheControl;
+  } catch { /* 元数据拿不到就用存入时的常量 */ }
+  const ext = file.split(".").pop()?.toLowerCase() || "";
+  res.status(200)
+    .set("Content-Type", BLOB_MIME[ext] || "application/octet-stream")
+    .set("Cache-Control", cacheControl)
+    .end(Buffer.from(buf));
+}
+app.get("/api/blob/avatars/:file", ah(async (req, res) => { await serveBlob(req, res, "avatars"); }));
+app.get("/api/blob/site/:file", ah(async (req, res) => { await serveBlob(req, res, "site"); }));
+
 
 // ---------- 用户中心 ----------
-app.patch("/api/me/profile", requireAuth, (req, res) => {
+app.patch("/api/me/profile", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
   const nickname = String(req.body?.nickname ?? u.nickname).trim().slice(0, 32);
   const signature = String(req.body?.signature ?? u.signature).trim().slice(0, 120);
   if (!nickname) return fail(res, 400, "昵称不能为空");
-  db.prepare("UPDATE users SET nickname=?, signature=? WHERE id=?").run(nickname, signature, u.id);
-  ok(res, { user: publicUser(getUserById(u.id)!, true) });
-});
-app.post("/api/me/avatar", requireAuth, upload.single("file"), uploadErr, (req: Request, res: Response) => handleUpload(req, res, "avatar"));
+  await must(getDb().from("users").update({ nickname, signature }).eq("id", u.id));
+  ok(res, { user: publicUser((await getUserById(u.id))!, true) });
+}));
 
-app.post("/api/me/send-bind-code", requireAuth, rateLimit(20, 60_000, "bindcode"), async (req, res) => {
-  if (!needTicket(req, res)) return;
+app.post("/api/me/send-bind-code", requireAuth, rateLimit(20, 60_000, "bindcode"), ah(async (req, res) => {
+  if (!(await needTicket(req, res))) return;
   const email = String(req.body?.email || "").trim().toLowerCase();
   if (!EMAIL_RE.test(email)) return fail(res, 400, "邮箱格式不正确");
-  const other = getUserByEmail(email);
+  const other = await getUserByEmail(email);
   if (other && other.id !== authedUser(req).id) return fail(res, 409, "该邮箱已被其他账号绑定");
   const r = await sendEmailCode(email, "bind");
   return r.ok ? ok(res) : fail(res, 429, r.error || "发送失败");
-});
-app.post("/api/me/bind-email", requireAuth, (req, res) => {
+}));
+app.post("/api/me/bind-email", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
   const email = String(req.body?.email || "").trim().toLowerCase();
   const code = String(req.body?.code || "").trim();
   if (!EMAIL_RE.test(email)) return fail(res, 400, "邮箱格式不正确");
   // 换绑/绑定不验当前密码：登录态 + 滑块票发码 + 新邮箱验证码正确即可（与改密/找回的验证码口径一致）
-  const other = getUserByEmail(email);
+  const other = await getUserByEmail(email);
   if (other && other.id !== u.id) return fail(res, 409, "该邮箱已被其他账号绑定");
-  if (!verifyEmailCode(email, "bind", code)) return fail(res, 400, "邮箱验证码错误或已过期");
-  db.prepare("UPDATE users SET email=? WHERE id=?").run(email, u.id);
-  ok(res, { user: publicUser(getUserById(u.id)!, true) });
-});
+  if (!(await verifyEmailCode(email, "bind", code))) return fail(res, 400, "邮箱验证码错误或已过期");
+  await must(getDb().from("users").update({ email }).eq("id", u.id));
+  ok(res, { user: publicUser((await getUserById(u.id))!, true) });
+}));
 
-app.post("/api/me/send-changepw-code", requireAuth, rateLimit(20, 60_000, "changepw"), async (req, res) => {
-  if (!needTicket(req, res)) return;
+app.post("/api/me/send-changepw-code", requireAuth, rateLimit(20, 60_000, "changepw"), ah(async (req, res) => {
+  if (!(await needTicket(req, res))) return;
   const u = authedUser(req);
   if (!u.email) return fail(res, 400, "尚未绑定邮箱，请先绑定邮箱");
   const r = await sendEmailCode(u.email, "changepw");
   return r.ok ? ok(res, { emailMasked: maskEmail(u.email) }) : fail(res, 429, r.error || "发送失败");
-});
-app.post("/api/me/change-password", requireAuth, (req, res) => {
+}));
+app.post("/api/me/change-password", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
   const code = String(req.body?.code || "").trim();
   const password = String(req.body?.newPassword || "");
   if (!u.email) return fail(res, 400, "尚未绑定邮箱，请先绑定邮箱");
   if (password.length < 6) return fail(res, 400, "密码至少 6 位");
-  if (!verifyEmailCode(u.email, "changepw", code)) return fail(res, 400, "邮箱验证码错误或已过期");
-  db.prepare("UPDATE users SET password_hash=? WHERE id=?").run(hashPassword(password), u.id);
-  destroyOtherSessions(u.id, req);
+  if (!(await verifyEmailCode(u.email, "changepw", code))) return fail(res, 400, "邮箱验证码错误或已过期");
+  await must(getDb().from("users").update({ password_hash: hashPassword(password) }).eq("id", u.id));
+  await destroyOtherSessions(u.id, req);
   ok(res);
-});
+}));
 
-app.get("/api/me/oauth", requireAuth, (req, res) => {
-  const rows = db.prepare("SELECT provider, provider_nickname, provider_avatar, created_at FROM oauth_accounts WHERE user_id=?")
-    .all(authedUser(req).id) as { provider: string }[];
+app.get("/api/me/oauth", requireAuth, ah(async (req, res) => {
+  const rows = (await must(
+    getDb().from("oauth_accounts").select("provider,provider_nickname,provider_avatar,created_at").eq("user_id", authedUser(req).id),
+  )) as { provider: string; provider_nickname: string; provider_avatar: string; created_at: number }[];
   ok(res, { bound: rows });
-});
-app.delete("/api/me/oauth/:provider", requireAuth, (req, res) => {
+}));
+app.delete("/api/me/oauth/:provider", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
   const p = req.params.provider as Provider;
   if (!PROVIDERS.includes(p)) return fail(res, 404, "不支持的第三方");
-  const rows = db.prepare("SELECT COUNT(*) c FROM oauth_accounts WHERE user_id=?").get(u.id) as { c: number };
-  if (!u.password_hash && rows.c <= 1) return fail(res, 400, "这是你唯一的登录方式，请先设置邮箱与密码再解绑");
-  db.prepare("DELETE FROM oauth_accounts WHERE user_id=? AND provider=?").run(u.id, p);
+  const binds = (await must(getDb().from("oauth_accounts").select("id").eq("user_id", u.id))) as { id: number }[];
+  if (!u.password_hash && binds.length <= 1) return fail(res, 400, "这是你唯一的登录方式，请先设置邮箱与密码再解绑");
+  await must(getDb().from("oauth_accounts").delete().eq("user_id", u.id).eq("provider", p));
   ok(res);
-});
+}));
 
-app.get("/api/me/sessions", requireAuth, (req, res) => {
+app.get("/api/me/sessions", requireAuth, ah(async (req, res) => {
   const token = parseCookies(req)["np_session"] || "";
-  const rows = db.prepare("SELECT id, ua, ip, created_at FROM sessions WHERE user_id=? AND expires_at>? ORDER BY id DESC")
-    .all(authedUser(req).id, Date.now()) as { id: number; ua: string; ip: string; created_at: number }[];
-  const mine = token ? db.prepare("SELECT id FROM sessions WHERE token_hash=?").get(sha256(token)) as { id: number } | undefined : undefined;
+  const rows = (await must(
+    getDb().from("sessions").select("id,ua,ip,created_at")
+      .eq("user_id", authedUser(req).id).gt("expires_at", Date.now())
+      .order("id", { ascending: false }),
+  )) as { id: number; ua: string; ip: string; created_at: number }[];
+  const mine = token
+    ? (await must(getDb().from("sessions").select("id").eq("token_hash", sha256(token)).maybeSingle())) as { id: number } | null
+    : null;
   ok(res, { sessions: rows.map((r) => ({ ...r, current: mine?.id === r.id })) });
-});
-app.delete("/api/me/sessions/:id", requireAuth, (req, res) => {
-  db.prepare("DELETE FROM sessions WHERE id=? AND user_id=?").run(Number(req.params.id), authedUser(req).id);
+}));
+app.delete("/api/me/sessions/:id", requireAuth, ah(async (req, res) => {
+  await must(getDb().from("sessions").delete().eq("id", Number(req.params.id)).eq("user_id", authedUser(req).id));
   ok(res);
-});
-app.post("/api/me/sessions/others", requireAuth, (req, res) => { destroyOtherSessions(authedUser(req).id, req); ok(res); });
+}));
+app.post("/api/me/sessions/others", requireAuth, ah(async (req, res) => { await destroyOtherSessions(authedUser(req).id, req); ok(res); }));
 
 // ---------- 笔记 ----------
-interface NoteRow {
-  id: number; user_id: number; title: string; content: string; tags: string; weather: string; location: string;
-  visibility: string; pinned: number; archived: number; created_at: number; updated_at: number;
-  view_count: number;
-  share_token: string; allow_comments: number; expires_at: number | null;
+async function commentCounts(ids: number[]): Promise<Map<number, number>> {
+  if (!ids.length) return new Map();
+  const rows = (await must(getDb().rpc("np_comment_counts", { p_note_ids: ids }))) as { note_id: number; cnt: number }[];
+  return new Map(rows.map((r) => [Number(r.note_id), Number(r.cnt)]));
 }
-function noteJson(n: NoteRow, withAuthor = true) {
-  const author = withAuthor ? getUserById(n.user_id) : undefined;
+function noteJson(n: NoteRow, author?: UserRow, commentCount = 0) {
   return {
     id: n.id, userId: n.user_id, title: n.title, content: n.content,
     tags: JSON.parse(n.tags || "[]") as string[],
@@ -492,208 +582,242 @@ function noteJson(n: NoteRow, withAuthor = true) {
     viewCount: n.view_count || 0,
     allowComments: n.allow_comments !== 0,
     expiresAt: n.expires_at || null,
-    commentCount: (db.prepare("SELECT COUNT(*) c FROM comments WHERE note_id=?").get(n.id) as { c: number }).c,
+    commentCount,
     author: author ? { id: author.id, username: author.username, nickname: author.nickname || author.username, avatar: author.avatar } : null,
   };
 }
-function visibleNote(req: Request, n: NoteRow): boolean {
-  const author = getUserById(n.user_id);
+// 批量取作者 + 评论数，避免列表页逐篇查库（作者一次 in 查询，评论数一次 rpc）
+async function notesJson(rows: NoteRow[], withAuthor = true) {
+  const authors = new Map<number, UserRow>();
+  if (withAuthor && rows.length) {
+    const ids = [...new Set(rows.map((n) => n.user_id))];
+    const users = (await must(getDb().from("users").select("*").in("id", ids))) as UserRow[];
+    for (const u of users) authors.set(u.id, u);
+  }
+  const counts = await commentCounts(rows.map((n) => n.id));
+  return rows.map((n) => noteJson(n, withAuthor ? authors.get(n.user_id) : undefined, counts.get(n.id) ?? 0));
+}
+async function visibleNote(req: Request, n: NoteRow): Promise<boolean> {
+  const author = await getUserById(n.user_id);
   if (!author || author.status !== "active") return false;
   if (n.visibility === "public" && !n.archived) return true;
-  const me = getSessionUser(req);
+  const me = await getSessionUser(req);
   return !!me && (me.id === n.user_id || me.role === "admin");
 }
 
-app.get("/api/notes", (req, res) => {
-  const me = getSessionUser(req);
+app.get("/api/notes", ah(async (req, res) => {
+  // 到期清理顺带跑一次（fire-and-forget；无 PG 凭据时静默失败，不阻塞列表）
+  void runExpiryCleanup().catch((e) => console.error("[expiry] failed:", (e as Error).message));
+  const me = await getSessionUser(req);
   const mine = req.query.mine === "1";
   const tag = String(req.query.tag || "");
   const q = String(req.query.q || "").trim();
   const date = String(req.query.date || "");
   const page = Math.max(1, Number(req.query.page || 1));
   const size = Math.min(50, Math.max(1, Number(req.query.size || 20)));
-  const conds: string[] = [];
-  const args: (string | number)[] = [];
-  if (mine) {
-    if (!me) return fail(res, 401, "请先登录");
-    conds.push("n.user_id=?", "n.archived=0");
-    args.push(me.id);
-  } else {
-    conds.push("n.visibility='public'", "n.archived=0", "u.status='active'");
-  }
-  if (tag) { conds.push("n.tags LIKE ?"); args.push(`%"${tag}"%`); }
-  if (q) { conds.push("(n.title LIKE ? OR n.content LIKE ?)"); args.push(`%${q}%`, `%${q}%`); }
-  if (date) { conds.push("date(n.created_at/1000,'unixepoch','localtime')=?"); args.push(date); }
-  const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
-  const total = (db.prepare(`SELECT COUNT(*) c FROM notes n JOIN users u ON u.id=n.user_id ${where}`).get(...args) as { c: number }).c;
-  const rows = db.prepare(`SELECT n.* FROM notes n JOIN users u ON u.id=n.user_id ${where} ORDER BY n.pinned DESC, n.created_at DESC LIMIT ? OFFSET ?`)
-    .all(...args, size, (page - 1) * size) as unknown as NoteRow[];
-  ok(res, { notes: rows.map((n) => noteJson(n)), total, page, size });
-});
-app.get("/api/notes/:id", (req, res) => {
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(req.params.id)) as NoteRow | undefined;
-  if (!n || !visibleNote(req, n)) return fail(res, 404, "笔记不存在或不可见");
+  if (mine && !me) return fail(res, 401, "请先登录");
+  // 过滤 + 分页 + 总数一次 rpc 解决（builder 没有 or/join/count，见 np_list_notes）
+  const rows = (await must(getDb().rpc("np_list_notes", {
+    p_user_id: mine ? me!.id : null,
+    p_tag_like: tag ? `%"${escapeLike(tag)}"%` : "",
+    p_q_like: q ? `%${escapeLike(q)}%` : "",
+    p_date: date,
+    p_tz: localTz(),
+    p_limit: size,
+    p_offset: (page - 1) * size,
+  }))) as (NoteRow & { total: number })[];
+  const total = rows.length ? Number(rows[0].total) : 0;
+  ok(res, { notes: await notesJson(rows), total, page, size });
+}));
+app.get("/api/notes/:id", ah(async (req, res) => {
+  // 到期清理顺带跑一次（fire-and-forget；无 PG 凭据时静默失败，不阻塞详情）
+  void runExpiryCleanup().catch((e) => console.error("[expiry] failed:", (e as Error).message));
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
+  if (!n || !(await visibleNote(req, n))) return fail(res, 404, "笔记不存在或不可见");
   // 真实渲染才计数：详情页请求带 ?view=1（编辑器等内部读取不带，不计入）
   if (req.query.view === "1") bumpViews(n.id);
-  ok(res, { note: noteJson(n) });
-});
+  ok(res, { note: (await notesJson([n]))[0] });
+}));
 
 // ---------- 浏览计数（只计数不追踪身份：不存 IP/UA/访客列表） ----------
 // 口径：详情真实渲染一次 +1；不去重刷新与爬虫，数据仅作趋势参考
 function bumpViews(noteId: number) {
   try {
-    db.prepare("UPDATE notes SET view_count=view_count+1 WHERE id=?").run(noteId);
     const t = new Date();
     const day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
-    db.prepare("INSERT INTO site_views(day,views) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET views=views+1").run(day);
+    void must(getDb().rpc("np_bump_views", { p_note_id: noteId, p_day: day })).catch(() => { /* ignore */ });
   } catch { /* ignore */ }
 }
 
-// ---------- 公开独白只读（供真实路径 /n/<id> 与 sitemap；私密/归档/删除一律 404） ----------
-app.get("/api/public/notes/:id", (req, res) => {
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(req.params.id)) as NoteRow | undefined;
-  const author = n ? getUserById(n.user_id) : undefined;
+// ---------- 公开笔记只读（供真实路径 /n/<id> 与 sitemap；私密/归档/删除一律 404） ----------
+app.get("/api/public/notes/:id", ah(async (req, res) => {
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
+  const author = n ? await getUserById(n.user_id) : undefined;
   if (!n || n.visibility !== "public" || n.archived || !author || author.status !== "active") {
     return fail(res, 404, "笔记不存在或不可见");
   }
   if (req.query.view === "1") bumpViews(n.id);
-  ok(res, { note: noteJson(n) });
-});
+  ok(res, { note: (await notesJson([n]))[0] });
+}));
 
 // ---------- sitemap / robots ----------
-app.get("/sitemap.xml", (req, res) => {
-  const origin = siteOrigin(req);
-  const rows = db.prepare(
-    "SELECT n.id, n.updated_at FROM notes n JOIN users u ON u.id=n.user_id WHERE n.visibility='public' AND n.archived=0 AND u.status='active' ORDER BY n.updated_at DESC"
-  ).all() as { id: number; updated_at: number }[];
-  const urls = rows.map((r) => {
+app.get("/sitemap.xml", ah(async (req, res) => {
+  const origin = await siteOrigin(req);
+  const rows = (await must(
+    getDb().from("notes").select("id,user_id,updated_at")
+      .eq("visibility", "public").eq("archived", 0)
+      .order("updated_at", { ascending: false }),
+  )) as { id: number; user_id: number; updated_at: number }[];
+  // builder 没有 join：作者状态在 JS 里拼（只取涉及到的用户）
+  const uids = [...new Set(rows.map((r) => r.user_id))];
+  const active = uids.length
+    ? new Set(((await must(getDb().from("users").select("id").in("id", uids).eq("status", "active"))) as { id: number }[]).map((u) => u.id))
+    : new Set<number>();
+  const urls = rows.filter((r) => active.has(r.user_id)).map((r) => {
     const d = new Date(r.updated_at);
     const lastmod = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     return `  <url><loc>${escAttr(`${origin}/n/${r.id}`)}</loc><lastmod>${lastmod}</lastmod></url>`;
   }).join("\n");
   res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`);
-});
-app.get("/robots.txt", (req, res) => {
-  res.type("text/plain").send(`User-agent: *\nAllow: /\nSitemap: ${siteOrigin(req)}/sitemap.xml\n`);
-});
+}));
+app.get("/robots.txt", ah(async (req, res) => {
+  res.type("text/plain").send(`User-agent: *\nAllow: /\nSitemap: ${await siteOrigin(req)}/sitemap.xml\n`);
+}));
 
 // ---------- 分享链接（token 即凭证：私密笔记也可凭链接查看，但不进广场/搜索） ----------
-function ensureShareToken(n: NoteRow): string {
+async function ensureShareToken(n: NoteRow): Promise<string> {
   if (n.share_token) return n.share_token;
   const t = randomToken(24);
-  db.prepare("UPDATE notes SET share_token=? WHERE id=?").run(t, n.id);
+  await must(getDb().from("notes").update({ share_token: t }).eq("id", n.id));
   return t;
 }
-app.get("/api/notes/:id/share", (req, res) => {
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(req.params.id)) as NoteRow | undefined;
+app.get("/api/notes/:id/share", ah(async (req, res) => {
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
   if (!n) return fail(res, 404, "笔记不存在");
-  const me = getSessionUser(req);
+  const me = await getSessionUser(req);
   const isAuthor = !!me && me.id === n.user_id;
   if (n.visibility === "public" && !n.archived) {
-    const author = getUserById(n.user_id);
+    const author = await getUserById(n.user_id);
     if (!author || author.status !== "active") return fail(res, 404, "笔记不存在或不可见");
   } else if (!isAuthor) {
     // 私密/归档笔记的分享信息仅作者可取
     return fail(res, 404, "笔记不存在或不可见");
   }
-  const token = ensureShareToken(n);
-  ok(res, { token, url: `${siteOrigin(req)}/s/${token}`, isAuthor });
-});
-app.post("/api/notes/:id/share/reset", requireAuth, (req, res) => {
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(req.params.id)) as NoteRow | undefined;
+  const token = await ensureShareToken(n);
+  ok(res, { token, url: `${await siteOrigin(req)}/s/${token}`, isAuthor });
+}));
+app.post("/api/notes/:id/share/reset", requireAuth, ah(async (req, res) => {
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
   if (!n || n.user_id !== authedUser(req).id) return fail(res, 404, "笔记不存在");
   const token = randomToken(24);
-  db.prepare("UPDATE notes SET share_token=? WHERE id=?").run(token, n.id);
-  ok(res, { token, url: `${siteOrigin(req)}/s/${token}`, isAuthor: true });
-});
-app.get("/api/share/:token", (req, res) => {
+  await must(getDb().from("notes").update({ share_token: token }).eq("id", n.id));
+  ok(res, { token, url: `${await siteOrigin(req)}/s/${token}`, isAuthor: true });
+}));
+app.get("/api/share/:token", ah(async (req, res) => {
   const token = String(req.params.token || "");
   if (!token) return fail(res, 404, "链接不存在或已失效");
-  const n = db.prepare("SELECT * FROM notes WHERE share_token=?").get(token) as NoteRow | undefined;
+  const n = (await must(getDb().from("notes").select("*").eq("share_token", token).maybeSingle())) as NoteRow | null;
   if (!n) return fail(res, 404, "链接不存在或已失效");
-  const author = getUserById(n.user_id);
+  const author = await getUserById(n.user_id);
   if (!author || author.status !== "active") return fail(res, 404, "链接不存在或已失效");
   if (req.query.view === "1") bumpViews(n.id);
-  ok(res, { note: noteJson(n) });
-});
+  ok(res, { note: (await notesJson([n]))[0] });
+}));
 
 // ---------- 评论（正文以纯文本存储与渲染，不做 HTML 拼接） ----------
-interface CommentRow { id: number; note_id: number; user_id: number; content: string; created_at: number }
-function commentJson(c: CommentRow) {
-  const a = getUserById(c.user_id);
+async function commentJson(c: CommentRow) {
+  const a = await getUserById(c.user_id);
   return {
     id: c.id, noteId: c.note_id, userId: c.user_id, content: c.content, createdAt: c.created_at,
     author: a ? { id: a.id, username: a.username, nickname: a.nickname || a.username, avatar: a.avatar } : null,
   };
 }
-app.get("/api/notes/:id/comments", (req, res) => {
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(req.params.id)) as NoteRow | undefined;
-  if (!n || !visibleNote(req, n)) return fail(res, 404, "笔记不存在或不可见");
+app.get("/api/notes/:id/comments", ah(async (req, res) => {
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
+  if (!n || !(await visibleNote(req, n))) return fail(res, 404, "笔记不存在或不可见");
   if (!n.allow_comments) return ok(res, { comments: [], total: 0, allowComments: false });
-  const rows = db.prepare("SELECT * FROM comments WHERE note_id=? ORDER BY created_at ASC, id ASC LIMIT 500").all(n.id) as unknown as CommentRow[];
-  ok(res, { comments: rows.map(commentJson), total: rows.length, allowComments: true });
-});
-app.post("/api/notes/:id/comments", requireAuth, rateLimit(30, 60_000, "comment"), (req, res) => {
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(req.params.id)) as NoteRow | undefined;
-  if (!n || !visibleNote(req, n)) return fail(res, 404, "笔记不存在或不可见");
+  const rows = (await must(
+    getDb().from("comments").select("*").eq("note_id", n.id)
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).limit(500),
+  )) as CommentRow[];
+  ok(res, { comments: await Promise.all(rows.map(commentJson)), total: rows.length, allowComments: true });
+}));
+app.post("/api/notes/:id/comments", requireAuth, rateLimit(30, 60_000, "comment"), ah(async (req, res) => {
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
+  if (!n || !(await visibleNote(req, n))) return fail(res, 404, "笔记不存在或不可见");
   if (!n.allow_comments) return fail(res, 403, "作者已关闭评论");
   const content = String(req.body?.content || "").trim();
   if (!content) return fail(res, 400, "评论内容不能为空");
   if (content.length > 500) return fail(res, 400, "评论最多 500 字");
-  const info = db.prepare("INSERT INTO comments(note_id,user_id,content,created_at) VALUES(?,?,?,?)")
-    .run(n.id, authedUser(req).id, content, Date.now());
-  const c = db.prepare("SELECT * FROM comments WHERE id=?").get(Number(info.lastInsertRowid)) as unknown as CommentRow;
-  ok(res, { comment: commentJson(c) });
-});
-app.delete("/api/comments/:id", requireAuth, (req, res) => {
-  const c = db.prepare("SELECT * FROM comments WHERE id=?").get(Number(req.params.id)) as CommentRow | undefined;
+  const c = (await must(
+    getDb().from("comments").insert({ note_id: n.id, user_id: authedUser(req).id, content, created_at: Date.now() }).select("*").single(),
+  )) as CommentRow;
+  ok(res, { comment: await commentJson(c) });
+}));
+app.delete("/api/comments/:id", requireAuth, ah(async (req, res) => {
+  const c = (await must(getDb().from("comments").select("*").eq("id", Number(req.params.id)).maybeSingle())) as CommentRow | null;
   if (!c) return fail(res, 404, "评论不存在");
   const me = authedUser(req);
-  const n = db.prepare("SELECT user_id FROM notes WHERE id=?").get(c.note_id) as { user_id: number } | undefined;
+  const n = (await must(getDb().from("notes").select("user_id").eq("id", c.note_id).maybeSingle())) as { user_id: number } | null;
   if (c.user_id !== me.id && (!n || n.user_id !== me.id) && me.role !== "admin") return fail(res, 403, "无权删除这条评论");
-  db.prepare("DELETE FROM comments WHERE id=?").run(c.id);
+  await must(getDb().from("comments").delete().eq("id", c.id));
   ok(res);
-});
+}));
 const countNoteImages = (content: string) => ((content || "").match(/!\[[^\]]*\]\([^)\s]+\)/g) || []).length;
 const VIDEO_EXT = /\.(mp4|webm|mov)$/i;
 const countNoteVideos = (content: string) => ((content || "").match(/!\[[^\]]*\]\([^)\s]+\.(mp4|webm|mov)\)/gi) || []).length;
-// 正文中的本地上传文件路径（/uploads/images/xxx、/uploads/videos/xxx 或 /uploads/files/xxx），用于删除笔记/移除时清理孤儿文件
-const localImagePathsOf = (content: string): string[] => {
-  const out = new Set<string>();
-  const re = /!?\[([^\]]*)\]\((\/uploads\/(?:images|videos|files)\/[^)\s]+)\)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(content || ""))) out.add(m[2]);
-  return [...out];
-};
-// 删除不再被任何笔记引用的本地图片（文件 + media 记录）。excludeNoteId 用于"编辑移除"场景：
-// 只清理旧内容有、新内容没有的图片，且该图片未被其他笔记引用，避免误删。
-const cleanupOrphanedImages = (paths: string[], excludeNoteId?: number) => {
-  for (const p of paths) {
+// 删除不再被任何笔记引用的图床图片（画廊记录 + 源文件 + media 行）。
+// excludeNoteId 用于"编辑移除"场景：只清理旧内容有、新内容没有的图片，
+// 且该图片未被其他笔记引用，避免误删。
+// 顺序：先试 DELETE /image-records?id=<imgbed_record_id>&purge=1（服务端 token），
+// 失败则试 POST /api/file/delete（urls 里给该 URL）；任何一步失败只记日志，
+// 不阻断主流程。media.path 即图床直链在 /api/f/ 之后的部分（见 imgbed.ts）。
+const cleanupOrphanedImages = async (urls: string[], excludeNoteId?: number) => {
+  for (const url of urls) {
     try {
-      const like = `%${p.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
-      const sql = excludeNoteId === undefined
-        ? "SELECT COUNT(*) c FROM notes WHERE content LIKE ? ESCAPE '\\'"
-        : "SELECT COUNT(*) c FROM notes WHERE id != ? AND content LIKE ? ESCAPE '\\'";
-      const args = excludeNoteId === undefined ? [like] : [excludeNoteId, like];
-      const ref = (db.prepare(sql).get(...args) as { c: number }).c;
-      if (ref > 0) continue; // 仍被其他笔记引用，保留
+      const like = `%${escapeLike(url)}%`;
+      let q = getDb().from("notes").select("id").like("content", like).limit(1);
+      if (excludeNoteId !== undefined) q = q.neq("id", excludeNoteId);
+      const ref = (await must(q)) as { id: number }[];
+      if (ref.length > 0) continue; // 仍被其他笔记引用，保留
       // 头像与站点 Logo 也算引用：用户头像(users.avatar)、站点 Logo(settings.site_logo)
-      // 的文件若曾被写进某篇笔记正文，删笔记时不能跟着删，否则头像/Logo 会莫名丢失
-      const usedAsAvatar = (db.prepare("SELECT COUNT(*) c FROM users WHERE avatar=?").get(p) as { c: number }).c;
-      if (usedAsAvatar > 0) continue;
-      if (getSetting("site_logo", "") === p) continue;
-      try { unlinkSync(join(STORAGE_DIR, p.replace("/uploads/", ""))); } catch { /* 文件已不存在 */ }
-      db.prepare("DELETE FROM media WHERE path=?").run(p);
-    } catch { /* 清理失败不影响主流程 */ }
+      // 的 URL 若曾被写进某篇笔记正文，删笔记时不能跟着删，否则头像/Logo 会莫名丢失
+      const usedAsAvatar = (await must(getDb().from("users").select("id").eq("avatar", url).limit(1))) as { id: number }[];
+      if (usedAsAvatar.length > 0) continue;
+      if ((await getSetting("site_logo", "")) === url) continue;
+      const fileKey = imgbedFileKey(url);
+      if (!fileKey) continue;
+      const rows = (await must(
+        getDb().from("media").select("id,imgbed_record_id").eq("path", fileKey).limit(1),
+      )) as { id: number; imgbed_record_id: string | null }[];
+      const row = rows[0];
+      let purged = false;
+      if (row?.imgbed_record_id) purged = await deleteImageRecord(row.imgbed_record_id);
+      if (!purged) await deleteImgbedFiles([url]);
+      await must(getDb().from("media").delete().eq("path", fileKey));
+    } catch (e) {
+      console.warn(`[imgbed-cleanup] ${url.slice(0, 120)}：${(e as Error).message}`);
+    }
   }
 };
-app.post("/api/notes", requireAuth, (req, res) => {
+// 到期清理 + 孤儿图片清理（供 GET /api/notes、GET /api/notes/:id 顺带调用，
+// 以及 POST /api/admin/expire 同步调用；返回被删笔记数）
+async function runExpiryCleanup(): Promise<number> {
+  const rows = await deleteExpiredNotes();
+  for (const r of rows) {
+    const urls = imgbedUrlsOf(r.content);
+    if (urls.length) await cleanupOrphanedImages(urls);
+  }
+  if (rows.length) console.log(`[expiry] deleted ${rows.length} expired note(s)`);
+  return rows.length;
+}
+app.post("/api/notes", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
   const title = String(req.body?.title || "").trim().slice(0, 120);
   const content = String(req.body?.content || "");
   if (!content.trim() && !title) return fail(res, 400, "标题和正文至少填一项");
-  if (countNoteImages(content) > 9) return fail(res, 400, "每篇独白最多插入 9 张图片");
-  if (countNoteVideos(content) > 3) return fail(res, 400, "每篇独白最多插入 3 个视频");
+  if (countNoteImages(content) > 9) return fail(res, 400, "每篇笔记最多插入 9 张图片");
+  if (countNoteVideos(content) > 3) return fail(res, 400, "每篇笔记最多插入 3 个视频");
   const tags = Array.isArray(req.body?.tags) ? (req.body.tags as unknown[]).map((t) => String(t).trim().slice(0, 24)).filter(Boolean).slice(0, 10) : [];
   const now = Date.now();
   const expiresAt = (() => {
@@ -702,185 +826,235 @@ app.post("/api/notes", requireAuth, (req, res) => {
     const t = Number(v);
     return Number.isFinite(t) && t > now ? Math.floor(t) : null;
   })();
-  const info = db.prepare("INSERT INTO notes(user_id,title,content,tags,weather,location,visibility,pinned,archived,allow_comments,created_at,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-    .run(u.id, title, content, JSON.stringify(tags), String(req.body?.weather || "").slice(0, 30), String(req.body?.location || "").slice(0, 60),
-      req.body?.visibility === "private" ? "private" : "public", req.body?.pinned ? 1 : 0, req.body?.archived ? 1 : 0,
-      req.body?.allowComments === false ? 0 : 1, now, now, expiresAt);
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(info.lastInsertRowid)) as unknown as NoteRow;
-  ok(res, { note: noteJson(n) });
-});
-app.put("/api/notes/:id", requireAuth, (req, res) => {
+  const n = (await must(
+    getDb().from("notes").insert({
+      user_id: u.id, title, content, tags: JSON.stringify(tags),
+      weather: String(req.body?.weather || "").slice(0, 30),
+      location: String(req.body?.location || "").slice(0, 60),
+      visibility: req.body?.visibility === "private" ? "private" : "public",
+      pinned: req.body?.pinned ? 1 : 0, archived: req.body?.archived ? 1 : 0,
+      allow_comments: req.body?.allowComments === false ? 0 : 1,
+      created_at: now, updated_at: now, expires_at: expiresAt,
+    }).select("*").single(),
+  )) as NoteRow;
+  ok(res, { note: (await notesJson([n]))[0] });
+}));
+app.put("/api/notes/:id", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(req.params.id)) as NoteRow | undefined;
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
   if (!n || n.user_id !== u.id) return fail(res, 404, "笔记不存在");
   const newContent = String(req.body?.content ?? n.content);
-  if (countNoteImages(newContent) > 9) return fail(res, 400, "每篇独白最多插入 9 张图片");
-  if (countNoteVideos(newContent) > 3) return fail(res, 400, "每篇独白最多插入 3 个视频");
+  if (countNoteImages(newContent) > 9) return fail(res, 400, "每篇笔记最多插入 9 张图片");
+  if (countNoteVideos(newContent) > 3) return fail(res, 400, "每篇笔记最多插入 3 个视频");
   const tags = Array.isArray(req.body?.tags) ? (req.body.tags as unknown[]).map((t) => String(t).trim().slice(0, 24)).filter(Boolean).slice(0, 10) : JSON.parse(n.tags);
-  db.prepare("UPDATE notes SET title=?,content=?,tags=?,weather=?,location=?,visibility=?,pinned=?,archived=?,allow_comments=?,updated_at=?,expires_at=? WHERE id=?")
-    .run(String(req.body?.title ?? n.title).slice(0, 120), newContent, JSON.stringify(tags),
-      String(req.body?.weather ?? n.weather).slice(0, 30), String(req.body?.location ?? n.location).slice(0, 60),
-      req.body?.visibility === "private" ? "private" : "public", req.body?.pinned ? 1 : 0, req.body?.archived ? 1 : 0,
-      req.body?.allowComments !== undefined ? (req.body.allowComments ? 1 : 0) : n.allow_comments, Date.now(),
-      req.body?.expiresAt === undefined ? n.expires_at : (req.body.expiresAt === null || req.body.expiresAt === "" ? null : (() => { const t = Number(req.body.expiresAt); return Number.isFinite(t) && t > Date.now() ? Math.floor(t) : null; })()),
-      n.id);
-  // 编辑时删掉的图片：若不再被其他笔记引用，删除文件释放空间
-  const removed = localImagePathsOf(n.content).filter((p) => !localImagePathsOf(newContent).includes(p));
-  if (removed.length) cleanupOrphanedImages(removed, n.id);
-  ok(res, { note: noteJson(db.prepare("SELECT * FROM notes WHERE id=?").get(n.id) as unknown as NoteRow) });
-});
-app.delete("/api/notes/:id", requireAuth, (req, res) => {
+  const updated = (await must(
+    getDb().from("notes").update({
+      title: String(req.body?.title ?? n.title).slice(0, 120),
+      content: newContent, tags: JSON.stringify(tags),
+      weather: String(req.body?.weather ?? n.weather).slice(0, 30),
+      location: String(req.body?.location ?? n.location).slice(0, 60),
+      visibility: req.body?.visibility === "private" ? "private" : "public",
+      pinned: req.body?.pinned ? 1 : 0, archived: req.body?.archived ? 1 : 0,
+      allow_comments: req.body?.allowComments !== undefined ? (req.body.allowComments ? 1 : 0) : n.allow_comments,
+      updated_at: Date.now(),
+      expires_at: req.body?.expiresAt === undefined ? n.expires_at : (req.body.expiresAt === null || req.body.expiresAt === "" ? null : (() => { const t = Number(req.body.expiresAt); return Number.isFinite(t) && t > Date.now() ? Math.floor(t) : null; })()),
+    }).eq("id", n.id).select("*").single(),
+  )) as NoteRow;
+  // 编辑时删掉的图片：若不再被其他笔记引用，删除图床文件释放空间
+  const removed = imgbedUrlsOf(n.content).filter((p) => !imgbedUrlsOf(newContent).includes(p));
+  if (removed.length) await cleanupOrphanedImages(removed, n.id);
+  ok(res, { note: (await notesJson([updated]))[0] });
+}));
+app.delete("/api/notes/:id", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(req.params.id)) as NoteRow | undefined;
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
   if (!n || (n.user_id !== u.id && u.role !== "admin")) return fail(res, 404, "笔记不存在");
-  const imgPaths = localImagePathsOf(n.content);
-  db.prepare("DELETE FROM comments WHERE note_id=?").run(n.id);
-  db.prepare("DELETE FROM notes WHERE id=?").run(n.id);
-  // 笔记删除后，其本地图片若不再被其他笔记引用，删除文件释放空间
-  if (imgPaths.length) cleanupOrphanedImages(imgPaths);
+  const imgUrls = imgbedUrlsOf(n.content);
+  await must(getDb().from("comments").delete().eq("note_id", n.id));
+  await must(getDb().from("notes").delete().eq("id", n.id));
+  // 笔记删除后，其图床图片若不再被其他笔记引用，删除文件释放空间
+  if (imgUrls.length) await cleanupOrphanedImages(imgUrls);
   ok(res);
-});
-app.get("/api/me/notes", requireAuth, (req, res) => {
+}));
+app.get("/api/me/notes", requireAuth, ah(async (req, res) => {
   const f = String(req.query.filter || "all");
-  const conds = ["user_id=?"];
-  const args: (string | number)[] = [authedUser(req).id];
-  if (f === "public") conds.push("visibility='public'", "archived=0");
-  if (f === "private") conds.push("visibility='private'", "archived=0");
-  if (f === "archived") conds.push("archived=1");
-  const rows = db.prepare(`SELECT * FROM notes WHERE ${conds.join(" AND ")} ORDER BY pinned DESC, created_at DESC LIMIT 200`).all(...args) as unknown as NoteRow[];
-  ok(res, { notes: rows.map((n) => noteJson(n, false)) });
-});
-app.get("/api/tags", (req, res) => {
-  const me = getSessionUser(req);
+  let q = getDb().from("notes").select("*").eq("user_id", authedUser(req).id);
+  if (f === "public") q = q.eq("visibility", "public").eq("archived", 0);
+  if (f === "private") q = q.eq("visibility", "private").eq("archived", 0);
+  if (f === "archived") q = q.eq("archived", 1);
+  const rows = (await must(q.order("pinned", { ascending: false }).order("created_at", { ascending: false }).limit(200))) as NoteRow[];
+  ok(res, { notes: await notesJson(rows, false) });
+}));
+app.get("/api/tags", ah(async (req, res) => {
+  const me = await getSessionUser(req);
   const mine = req.query.mine === "1" && me;
-  const rows = db.prepare(mine
-    ? "SELECT tags FROM notes WHERE user_id=? AND archived=0"
-    : "SELECT n.tags FROM notes n JOIN users u ON u.id=n.user_id WHERE n.visibility='public' AND n.archived=0 AND u.status='active'")
-    .all(...(mine ? [me!.id] : [])) as { tags: string }[];
+  let rows: { tags: string; user_id?: number }[];
+  if (mine) {
+    rows = (await must(
+      getDb().from("notes").select("tags").eq("user_id", me!.id).eq("archived", 0),
+    )) as { tags: string }[];
+  } else {
+    // builder 没有 join：作者状态在 JS 里拼（只取涉及到的用户）
+    const notes = (await must(
+      getDb().from("notes").select("user_id,tags").eq("visibility", "public").eq("archived", 0),
+    )) as { user_id: number; tags: string }[];
+    const uids = [...new Set(notes.map((n) => n.user_id))];
+    const active = uids.length
+      ? new Set(((await must(getDb().from("users").select("id").in("id", uids).eq("status", "active"))) as { id: number }[]).map((u) => u.id))
+      : new Set<number>();
+    rows = notes.filter((n) => active.has(n.user_id));
+  }
   const counts = new Map<string, number>();
   for (const r of rows) for (const t of JSON.parse(r.tags || "[]") as string[]) counts.set(t, (counts.get(t) || 0) + 1);
   ok(res, { tags: [...counts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) });
-});
-app.get("/api/calendar", (req, res) => {
-  const me = getSessionUser(req);
+}));
+app.get("/api/calendar", ah(async (req, res) => {
+  const me = await getSessionUser(req);
   const mine = req.query.mine === "1" && me;
   const month = String(req.query.month || "");
   if (!/^\d{4}-\d{2}$/.test(month)) return fail(res, 400, "月份格式应为 YYYY-MM");
-  const rows = db.prepare(mine
-    ? "SELECT date(created_at/1000,'unixepoch','localtime') d, COUNT(*) c FROM notes WHERE user_id=? AND archived=0 AND strftime('%Y-%m',created_at/1000,'unixepoch','localtime')=? GROUP BY d"
-    : "SELECT date(n.created_at/1000,'unixepoch','localtime') d, COUNT(*) c FROM notes n JOIN users u ON u.id=n.user_id WHERE n.visibility='public' AND n.archived=0 AND u.status='active' AND strftime('%Y-%m',n.created_at/1000,'unixepoch','localtime')=? GROUP BY d")
-    .all(...(mine ? [me!.id, month] : [month])) as { d: string; c: number }[];
-  ok(res, { days: Object.fromEntries(rows.map((r) => [r.d, r.c])) });
-});
+  const rows = (await must(getDb().rpc("np_calendar_counts", {
+    p_user_id: mine ? me!.id : null, p_month: month, p_tz: localTz(),
+  }))) as { day: string; cnt: number }[];
+  ok(res, { days: Object.fromEntries(rows.map((r) => [r.day, Number(r.cnt)])) });
+}));
 
 // ---------- 管理员后台 ----------
-app.get("/api/admin/overview", requireAdmin, (_req, res) => {
-  const one = (sql: string) => (db.prepare(sql).get() as { c: number }).c;
+app.get("/api/admin/overview", requireAdmin, ah(async (_req, res) => {
   const today = new Date(); today.setHours(0, 0, 0, 0);
+  const t = new Date();
+  const day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+  // 全部计数一次 rpc（select 没有 count，见 np_admin_overview）
+  const o = (await must(getDb().rpc("np_admin_overview", { p_today_start: today.getTime(), p_today: day }))) as {
+    users_cnt: number; notes_cnt: number; oauth_cnt: number; today_users: number;
+    today_notes: number; today_visits: number; total_views: number; today_views: number;
+  }[];
+  const r = o[0];
+  const recentUsers = (await must(getDb().from("users").select("*").order("id", { ascending: false }).limit(8))) as UserRow[];
   ok(res, {
-    users: one("SELECT COUNT(*) c FROM users"),
-    notes: one("SELECT COUNT(*) c FROM notes"),
-    oauthBindings: one("SELECT COUNT(*) c FROM oauth_accounts"),
-    todayUsers: one(`SELECT COUNT(*) c FROM users WHERE created_at>=${today.getTime()}`),
-    todayNotes: one(`SELECT COUNT(*) c FROM notes WHERE created_at>=${today.getTime()}`),
-    todayVisits: one(`SELECT COUNT(*) c FROM visits WHERE created_at>=${today.getTime()}`),
-    totalViews: (() => { try { return (db.prepare("SELECT COALESCE(SUM(views),0) v FROM site_views").get() as { v: number }).v; } catch { return 0; } })(),
-    todayViews: (() => {
-      try {
-        const t = new Date();
-        const day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
-        return (db.prepare("SELECT COALESCE(views,0) v FROM site_views WHERE day=?").get(day) as { v: number } | undefined)?.v || 0;
-      } catch { return 0; }
-    })(),
-    recentUsers: (db.prepare("SELECT * FROM users ORDER BY id DESC LIMIT 8").all() as unknown as UserRow[]).map((u) => publicUser(u)),
+    users: Number(r.users_cnt),
+    notes: Number(r.notes_cnt),
+    oauthBindings: Number(r.oauth_cnt),
+    todayUsers: Number(r.today_users),
+    todayNotes: Number(r.today_notes),
+    todayVisits: Number(r.today_visits),
+    totalViews: Number(r.total_views),
+    todayViews: Number(r.today_views),
+    recentUsers: recentUsers.map((u) => publicUser(u)),
   });
-});
-app.get("/api/admin/users", requireAdmin, (req, res) => {
+}));
+app.get("/api/admin/users", requireAdmin, ah(async (req, res) => {
   const q = String(req.query.q || "").trim();
-  const rows = (q
-    ? db.prepare("SELECT * FROM users WHERE username LIKE ? OR nickname LIKE ? OR email LIKE ? ORDER BY id DESC LIMIT 200").all(`%${q}%`, `%${q}%`, `%${q}%`)
-    : db.prepare("SELECT * FROM users ORDER BY id DESC LIMIT 200").all()) as unknown as UserRow[];
-  const binds = db.prepare("SELECT user_id, provider FROM oauth_accounts").all() as { user_id: number; provider: string }[];
+  let rows: UserRow[];
+  if (q) {
+    // builder 没有 or：用户名/昵称/邮箱三路 LIKE 后在 JS 里按 id 去重合并
+    const like = `%${escapeLike(q)}%`;
+    const [a, b, c] = await Promise.all([
+      must(getDb().from("users").select("*").like("username", like).order("id", { ascending: false }).limit(200)),
+      must(getDb().from("users").select("*").like("nickname", like).order("id", { ascending: false }).limit(200)),
+      must(getDb().from("users").select("*").like("email", like).order("id", { ascending: false }).limit(200)),
+    ]);
+    const seen = new Map<number, UserRow>();
+    for (const r of [...(a as UserRow[]), ...(b as UserRow[]), ...(c as UserRow[])]) seen.set(r.id, r);
+    rows = [...seen.values()].sort((x, y) => y.id - x.id).slice(0, 200);
+  } else {
+    rows = (await must(getDb().from("users").select("*").order("id", { ascending: false }).limit(200))) as UserRow[];
+  }
+  const binds = (await must(getDb().from("oauth_accounts").select("user_id,provider"))) as { user_id: number; provider: string }[];
   const map = new Map<number, string[]>();
   for (const b of binds) map.set(b.user_id, [...(map.get(b.user_id) || []), b.provider]);
   ok(res, { users: rows.map((u) => ({ ...publicUser(u), emailFull: u.email, oauth: map.get(u.id) || [] })) });
-});
-app.patch("/api/admin/users/:id", requireAdmin, (req, res) => {
+}));
+app.patch("/api/admin/users/:id", requireAdmin, ah(async (req, res) => {
   const me = authedUser(req);
-  const target = getUserById(Number(req.params.id));
+  const target = await getUserById(Number(req.params.id));
   if (!target) return fail(res, 404, "用户不存在");
   if (req.body?.status !== undefined) {
     const status = req.body.status === "disabled" ? "disabled" : "active";
-    db.prepare("UPDATE users SET status=? WHERE id=?").run(status, target.id);
-    if (status === "disabled") destroyAllSessions(target.id);
+    await must(getDb().from("users").update({ status }).eq("id", target.id));
+    if (status === "disabled") await destroyAllSessions(target.id);
   }
   if (req.body?.role !== undefined) {
     const role = req.body.role === "admin" ? "admin" : "user";
     if (role === "user" && target.role === "admin") {
-      const admins = (db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin'").get() as { c: number }).c;
+      // 只需知道管理员是否只剩 1 个：limit(2) 足够
+      const admins = (await must(getDb().from("users").select("id").eq("role", "admin").limit(2))) as { id: number }[];
       if (target.id === me.id) return fail(res, 400, "不能取消自己的管理员身份");
-      if (admins <= 1) return fail(res, 400, "不能取消最后一个管理员");
+      if (admins.length <= 1) return fail(res, 400, "不能取消最后一个管理员");
     }
-    db.prepare("UPDATE users SET role=? WHERE id=?").run(role, target.id);
+    await must(getDb().from("users").update({ role }).eq("id", target.id));
   }
-  ok(res, { user: publicUser(getUserById(target.id)!) });
-});
-app.delete("/api/admin/users/:id", requireAdmin, (req, res) => {
+  ok(res, { user: publicUser((await getUserById(target.id))!) });
+}));
+app.delete("/api/admin/users/:id", requireAdmin, ah(async (req, res) => {
   const me = authedUser(req);
-  const target = getUserById(Number(req.params.id));
+  const target = await getUserById(Number(req.params.id));
   if (!target) return fail(res, 404, "用户不存在");
   if (target.id === me.id) return fail(res, 400, "不能删除自己");
   if (target.role === "admin") {
-    const admins = (db.prepare("SELECT COUNT(*) c FROM users WHERE role='admin'").get() as { c: number }).c;
-    if (admins <= 1) return fail(res, 400, "不能删除最后一个管理员");
+    const admins = (await must(getDb().from("users").select("id").eq("role", "admin").limit(2))) as { id: number }[];
+    if (admins.length <= 1) return fail(res, 400, "不能删除最后一个管理员");
   }
-  const files = db.prepare("SELECT path FROM media WHERE user_id=?").all(target.id) as { path: string }[];
-  db.prepare("DELETE FROM comments WHERE user_id=?").run(target.id);
-  db.prepare("DELETE FROM users WHERE id=?").run(target.id);
-  for (const f of files) { try { unlinkSync(join(STORAGE_DIR, f.path.replace("/uploads/", ""))); } catch { /* ignore */ } }
+  const files = (await must(getDb().from("media").select("path").eq("user_id", target.id))) as { path: string }[];
+  await must(getDb().from("comments").delete().eq("user_id", target.id));
+  await must(getDb().from("users").delete().eq("id", target.id));
+  // 该用户的图床文件尽力删（按 path 拼直链；旧 /uploads 本地路径跳过，文件早已不在）；
+  // 头像 Blob 尽力删；失败只记日志。media 行一并清掉。
+  const imgbedUrls = files
+    .map((f) => f.path)
+    .filter((p) => p && !p.startsWith("/") && !p.startsWith("http"))
+    .map((p) => `${IMGBED_F_PREFIX}${p}`);
+  if (imgbedUrls.length) await deleteImgbedFiles(imgbedUrls);
+  const avatarKey = target.avatar ? blobKeyOf(target.avatar, AVATAR_PREFIX) : null;
+  if (avatarKey) await deleteBlobQuietly(`avatars/${avatarKey}`);
+  await must(getDb().from("media").delete().eq("user_id", target.id));
   ok(res);
-});
-app.get("/api/admin/notes", requireAdmin, (_req, res) => {
-  const rows = db.prepare("SELECT * FROM notes ORDER BY created_at DESC LIMIT 200").all() as unknown as NoteRow[];
-  ok(res, { notes: rows.map((n) => noteJson(n)) });
-});
-app.post("/api/admin/notes/:id/takedown", requireAdmin, (req, res) => {
-  const n = db.prepare("SELECT * FROM notes WHERE id=?").get(Number(req.params.id)) as NoteRow | undefined;
+}));
+app.get("/api/admin/notes", requireAdmin, ah(async (_req, res) => {
+  const rows = (await must(getDb().from("notes").select("*").order("created_at", { ascending: false }).limit(200))) as NoteRow[];
+  ok(res, { notes: await notesJson(rows) });
+}));
+app.post("/api/admin/notes/:id/takedown", requireAdmin, ah(async (req, res) => {
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
   if (!n) return fail(res, 404, "笔记不存在");
-  db.prepare("UPDATE notes SET visibility='private' WHERE id=?").run(n.id);
+  await must(getDb().from("notes").update({ visibility: "private" }).eq("id", n.id));
   ok(res);
-});
+}));
+// 到期清理手动触发：同步跑一次并返回被删笔记数（孤儿图片一并清理）
+app.post("/api/admin/expire", requireAdmin, ah(async (_req, res) => {
+  ok(res, { deleted: await runExpiryCleanup() });
+}));
 
-app.get("/api/admin/site", requireAdmin, (_req, res) => {
+app.get("/api/admin/site", requireAdmin, ah(async (_req, res) => {
+  const s = await getSettings(["site_name", "site_subtitle", "site_description", "site_keywords", "site_footer", "site_icp", "site_logo", "site_url", "site_accent", "site_register_open", "site_invite_only", "oauth_show_login"]);
   ok(res, {
-    name: getSetting("site_name", "己素"), subtitle: getSetting("site_subtitle", "Jisu"),
-    description: getSetting("site_description", ""), keywords: getSetting("site_keywords", ""),
-    footer: getSetting("site_footer", ""), icp: getSetting("site_icp", "黔ICP备2026016351号-1"),
-    logo: getSetting("site_logo", ""), url: getSetting("site_url", ""),
-    accent: getSetting("site_accent", ""),
-    registerOpen: getSetting("site_register_open", "1") === "1",
-    inviteOnly: getSetting("site_invite_only", "0") === "1",
-    oauthShowLogin: getSetting("oauth_show_login", "1") === "1",
+    name: s.get("site_name") ?? "己素", subtitle: s.get("site_subtitle") ?? "Jisu",
+    description: s.get("site_description") ?? "", keywords: s.get("site_keywords") ?? "",
+    footer: s.get("site_footer") ?? "", icp: s.get("site_icp") ?? "黔ICP备2026016351号-1",
+    logo: s.get("site_logo") ?? "", url: s.get("site_url") ?? "",
+    accent: s.get("site_accent") ?? "",
+    registerOpen: (s.get("site_register_open") ?? "1") === "1",
+    inviteOnly: (s.get("site_invite_only") ?? "0") === "1",
+    oauthShowLogin: (s.get("oauth_show_login") ?? "1") === "1",
   });
-});
-app.put("/api/admin/site", requireAdmin, (req, res) => {
+}));
+app.put("/api/admin/site", requireAdmin, ah(async (req, res) => {
   const b = req.body || {};
   const str = (k: string, max: number) => String(b[k] ?? "").slice(0, max);
-  setSetting("site_name", str("name", 60) || "己素");
-  setSetting("site_subtitle", str("subtitle", 120));
-  setSetting("site_description", str("description", 300));
-  setSetting("site_keywords", str("keywords", 200));
-  setSetting("site_footer", str("footer", 300));
-  setSetting("site_icp", str("icp", 60));
-  setSetting("site_url", str("url", 200).replace(/\/$/, ""));
+  await setSetting("site_name", str("name", 60) || "己素");
+  await setSetting("site_subtitle", str("subtitle", 120));
+  await setSetting("site_description", str("description", 300));
+  await setSetting("site_keywords", str("keywords", 200));
+  await setSetting("site_footer", str("footer", 300));
+  await setSetting("site_icp", str("icp", 60));
+  await setSetting("site_url", str("url", 200).replace(/\/$/, ""));
   const accent = str("accent", 7);
-  setSetting("site_accent", /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : "");
-  setSetting("site_register_open", b.registerOpen === false ? "0" : "1");
-  if (b.inviteOnly !== undefined) setSetting("site_invite_only", b.inviteOnly ? "1" : "0");
-  setSetting("oauth_show_login", b.oauthShowLogin === false ? "0" : "1");
+  await setSetting("site_accent", /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : "");
+  await setSetting("site_register_open", b.registerOpen === false ? "0" : "1");
+  if (b.inviteOnly !== undefined) await setSetting("site_invite_only", b.inviteOnly ? "1" : "0");
+  await setSetting("oauth_show_login", b.oauthShowLogin === false ? "0" : "1");
   ok(res);
-});
-app.post("/api/admin/logo", requireAdmin, upload.single("file"), uploadErr, (req: Request, res: Response) => handleUpload(req, res, "site"));
+}));
 
 // ---------- 邀请码 ----------
 const INVITE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 去掉易混淆的 0/O/1/I/L
@@ -889,209 +1063,222 @@ const genInviteCode = (): string => {
   for (let i = 0; i < 10; i++) s += INVITE_ALPHABET[Math.floor(Math.random() * INVITE_ALPHABET.length)];
   return s;
 };
-app.get("/api/admin/invite-codes", requireAdmin, (_req, res) => {
-  const rows = db.prepare(
-    `SELECT c.code, c.created_at, c.used_at, c.used_by, u.username AS used_by_name
-     FROM invite_codes c LEFT JOIN users u ON u.id = c.used_by
-     ORDER BY c.created_at DESC LIMIT 500`
-  ).all() as { code: string; created_at: number; used_at: number | null; used_by: number | null; used_by_name: string | null }[];
-  ok(res, { codes: rows, inviteOnly: getSetting("site_invite_only", "0") === "1" });
-});
-app.post("/api/admin/invite-codes", requireAdmin, rateLimit(30, 60_000, "invite-gen"), (req, res) => {
+app.get("/api/admin/invite-codes", requireAdmin, ah(async (_req, res) => {
+  const codes = (await must(
+    getDb().from("invite_codes").select("*").order("created_at", { ascending: false }).limit(500),
+  )) as { code: string; created_at: number; used_at: number | null; used_by: number | null }[];
+  // builder 没有 join：used_by 的用户名在 JS 里拼
+  const usedByIds = [...new Set(codes.map((c) => c.used_by).filter((x): x is number => x !== null))];
+  const users = usedByIds.length
+    ? (await must(getDb().from("users").select("id,username").in("id", usedByIds))) as { id: number; username: string }[]
+    : [];
+  const nameMap = new Map(users.map((u) => [u.id, u.username]));
+  ok(res, {
+    codes: codes.map((c) => ({ ...c, used_by_name: c.used_by !== null ? nameMap.get(c.used_by) ?? null : null })),
+    inviteOnly: (await getSetting("site_invite_only", "0")) === "1",
+  });
+}));
+app.post("/api/admin/invite-codes", requireAdmin, rateLimit(30, 60_000, "invite-gen"), ah(async (req, res) => {
   const count = Math.max(1, Math.min(100, Math.floor(Number(req.body?.count) || 1)));
   const made: string[] = [];
-  const ins = db.prepare("INSERT OR IGNORE INTO invite_codes(code, created_at) VALUES(?, ?)");
+  // 原 INSERT OR IGNORE 的等价写法：先查后插（随机 10 位码碰撞概率可忽略）
   for (let i = 0; i < count && made.length < count; i++) {
     const code = genInviteCode();
-    const r = ins.run(code, Date.now());
-    if (r.changes > 0) made.push(code);
+    const existing = (await must(
+      getDb().from("invite_codes").select("code").eq("code", code).maybeSingle(),
+    )) as { code: string } | null;
+    if (existing) continue;
+    await must(getDb().from("invite_codes").insert({ code, created_at: Date.now() }));
+    made.push(code);
   }
   ok(res, { codes: made });
-});
-app.delete("/api/admin/invite-codes/:code", requireAdmin, (req, res) => {
+}));
+app.delete("/api/admin/invite-codes/:code", requireAdmin, ah(async (req, res) => {
   const code = String(req.params.code || "").toUpperCase().trim();
-  const r = db.prepare("DELETE FROM invite_codes WHERE code=? AND used_at IS NULL").run(code);
-  if (r.changes === 0) return fail(res, 404, "邀请码不存在或已使用");
+  // delete 不返回受影响行数：先查后删
+  const row = (await must(
+    getDb().from("invite_codes").select("code").eq("code", code).is("used_at", null).maybeSingle(),
+  )) as { code: string } | null;
+  if (!row) return fail(res, 404, "邀请码不存在或已使用");
+  await must(getDb().from("invite_codes").delete().eq("code", code));
   ok(res);
-});
+}));
 
 // 按用户名查用户（发起私信用，仅返回公开信息）
-app.get("/api/users/by-name/:username", requireAuth, (req, res) => {
-  const u = getUserByUsername(String(req.params.username || "").trim());
+app.get("/api/users/by-name/:username", requireAuth, ah(async (req, res) => {
+  const u = await getUserByUsername(String(req.params.username || "").trim());
   if (!u || u.status !== "active") return fail(res, 404, "用户不存在");
   ok(res, { user: { id: u.id, username: u.username, nickname: u.nickname, avatar: u.avatar } });
-});
+}));
 
-// ---------- 上传设置 ----------
-app.get("/api/admin/upload", requireAdmin, (_req, res) => {
+// ---------- 上传设置（展示性） ----------
+// 真实上限是图床强制执行的 10MB 图片 / 50MB 视频；video_max_mb 只做 1–50
+// 夹取后存着，不再用于任何服务端校验；文件附件已取消，相关设置项不再返回、不再接受。
+app.get("/api/admin/upload", requireAdmin, ah(async (_req, res) => {
+  const s = await getSettings(["upload_video_enabled", "upload_video_max_mb"]);
   ok(res, {
-    videoEnabled: videoUploadEnabled(),
-    videoMaxMb: Math.max(1, Math.min(100, Number(getSetting("upload_video_max_mb", "10")) || 10)),
-    fileEnabled: fileUploadEnabled(),
-    fileMaxMb: Math.max(1, Math.min(100, Number(getSetting("upload_file_max_mb", "10")) || 10)),
+    videoEnabled: videoEnabledFrom(s),
+    videoMaxMb: videoMaxMbFrom(s),
   });
-});
-app.put("/api/admin/upload", requireAdmin, (req, res) => {
+}));
+app.put("/api/admin/upload", requireAdmin, ah(async (req, res) => {
   const b = req.body || {};
-  if (b.videoEnabled !== undefined) setSetting("upload_video_enabled", b.videoEnabled ? "1" : "0");
+  if (b.videoEnabled !== undefined) await setSetting("upload_video_enabled", b.videoEnabled ? "1" : "0");
   if (b.videoMaxMb !== undefined) {
-    const mb = Math.max(1, Math.min(100, Math.floor(Number(b.videoMaxMb)) || 10));
-    setSetting("upload_video_max_mb", String(mb));
-  }
-  if (b.fileEnabled !== undefined) setSetting("upload_file_enabled", b.fileEnabled ? "1" : "0");
-  if (b.fileMaxMb !== undefined) {
-    const mb = Math.max(1, Math.min(100, Math.floor(Number(b.fileMaxMb)) || 10));
-    setSetting("upload_file_max_mb", String(mb));
+    const mb = Math.max(1, Math.min(50, Math.floor(Number(b.videoMaxMb)) || 50));
+    await setSetting("upload_video_max_mb", String(mb));
   }
   ok(res);
-});
+}));
 
 // ---------- 私信 ----------
-const dmThreadOf = (uid: number, tid: number) => {
-  const t = db.prepare("SELECT * FROM dm_threads WHERE id=?").get(tid) as { id: number; user_a: number; user_b: number; a_last_read: number; b_last_read: number } | undefined;
+const dmThreadOf = async (uid: number, tid: number): Promise<DmThreadRow | null> => {
+  const t = (await must(getDb().from("dm_threads").select("*").eq("id", tid).maybeSingle())) as DmThreadRow | null;
   if (!t || (t.user_a !== uid && t.user_b !== uid)) return null;
   return t;
 };
 const dmOther = (t: { user_a: number; user_b: number }, uid: number) => (t.user_a === uid ? t.user_b : t.user_a);
-// 会话列表：对方信息 + 最后一条 + 未读数
-app.get("/api/dm/threads", requireAuth, (req, res) => {
+// 会话列表：对方信息 + 最后一条 + 未读数（一次 rpc，见 np_dm_threads）
+app.get("/api/dm/threads", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
-  const threads = db.prepare("SELECT * FROM dm_threads WHERE user_a=? OR user_b=? ORDER BY updated_at DESC LIMIT 100").all(u.id, u.id) as { id: number; user_a: number; user_b: number; a_last_read: number; b_last_read: number; updated_at: number }[];
-  const out = threads.map((t) => {
-    const oid = dmOther(t, u.id);
-    const ou = getUserById(oid);
-    if (!ou || ou.status !== "active") return null;
-    const last = db.prepare("SELECT id, sender_id, content, created_at FROM dm_messages WHERE thread_id=? ORDER BY id DESC LIMIT 1").get(t.id) as { id: number; sender_id: number; content: string; created_at: number } | undefined;
-    const myRead = t.user_a === u.id ? t.a_last_read : t.b_last_read;
-    const unread = (db.prepare("SELECT COUNT(*) c FROM dm_messages WHERE thread_id=? AND sender_id != ? AND created_at > ?").get(t.id, u.id, myRead) as { c: number }).c;
-    return {
-      id: t.id, updated_at: t.updated_at, unread,
-      peer: { id: ou.id, username: ou.username, nickname: ou.nickname, avatar: ou.avatar },
-      last: last ? { content: last.content.slice(0, 80), created_at: last.created_at, mine: last.sender_id === u.id } : null,
-    };
-  }).filter(Boolean);
-  ok(res, { threads: out });
-});
-// 未读总数（顶栏红点）
-app.get("/api/dm/unread", requireAuth, (req, res) => {
+  const rows = (await must(getDb().rpc("np_dm_threads", { p_user_id: u.id }))) as {
+    thread_id: number; updated_at: number; unread: number;
+    peer_id: number; peer_username: string; peer_nickname: string; peer_avatar: string;
+    last_content: string | null; last_created_at: number | null; last_sender_id: number | null;
+  }[];
+  ok(res, {
+    threads: rows.map((t) => ({
+      id: Number(t.thread_id),
+      updated_at: Number(t.updated_at),
+      unread: Number(t.unread),
+      peer: { id: Number(t.peer_id), username: t.peer_username, nickname: t.peer_nickname, avatar: t.peer_avatar },
+      last: t.last_content !== null
+        ? { content: t.last_content.slice(0, 80), created_at: Number(t.last_created_at), mine: Number(t.last_sender_id) === u.id }
+        : null,
+    })),
+  });
+}));
+// 未读总数（顶栏红点）：复用同一 rpc，在 JS 里求和
+app.get("/api/dm/unread", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
-  const threads = db.prepare("SELECT id, user_a, a_last_read, b_last_read FROM dm_threads WHERE user_a=? OR user_b=?").all(u.id, u.id) as { id: number; user_a: number; a_last_read: number; b_last_read: number }[];
-  let total = 0;
-  for (const t of threads) {
-    const myRead = t.user_a === u.id ? t.a_last_read : t.b_last_read;
-    total += (db.prepare("SELECT COUNT(*) c FROM dm_messages WHERE thread_id=? AND sender_id != ? AND created_at > ?").get(t.id, u.id, myRead) as { c: number }).c;
-  }
-  ok(res, { unread: total });
-});
+  const rows = (await must(getDb().rpc("np_dm_threads", { p_user_id: u.id }))) as { unread: number }[];
+  ok(res, { unread: rows.reduce((a, r) => a + Number(r.unread), 0) });
+}));
 // 发起/获取会话
-app.post("/api/dm/threads", requireAuth, rateLimit(30, 60_000, "dm-new"), (req, res) => {
+app.post("/api/dm/threads", requireAuth, rateLimit(30, 60_000, "dm-new"), ah(async (req, res) => {
   const u = authedUser(req);
   const peerId = Number(req.body?.userId);
   if (!peerId || peerId === u.id) return fail(res, 400, "不能给自己发私信");
-  const peer = getUserById(peerId);
+  const peer = await getUserById(peerId);
   if (!peer || peer.status !== "active") return fail(res, 404, "用户不存在");
   const a = Math.min(u.id, peerId), b = Math.max(u.id, peerId);
-  let t = db.prepare("SELECT * FROM dm_threads WHERE user_a=? AND user_b=?").get(a, b) as { id: number; updated_at: number } | undefined;
+  let t = (await must(
+    getDb().from("dm_threads").select("id,updated_at").eq("user_a", a).eq("user_b", b).maybeSingle(),
+  )) as { id: number; updated_at: number } | null;
   if (!t) {
-    const r = db.prepare("INSERT INTO dm_threads(user_a, user_b, updated_at) VALUES(?,?,?)").run(a, b, Date.now());
-    t = { id: Number(r.lastInsertRowid), updated_at: Date.now() };
+    t = (await must(
+      getDb().from("dm_threads").insert({ user_a: a, user_b: b, updated_at: Date.now() }).select("id,updated_at").single(),
+    )) as { id: number; updated_at: number };
   }
   ok(res, { id: t.id, peer: { id: peer.id, username: peer.username, nickname: peer.nickname, avatar: peer.avatar } });
-});
+}));
 // 消息列表（倒序取，标记已读）
-app.get("/api/dm/threads/:id/messages", requireAuth, (req, res) => {
+app.get("/api/dm/threads/:id/messages", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
-  const t = dmThreadOf(u.id, Number(req.params.id));
+  const t = await dmThreadOf(u.id, Number(req.params.id));
   if (!t) return fail(res, 404, "会话不存在");
   const before = Number(req.query.before) || 0;
-  const msgs = (before > 0
-    ? db.prepare("SELECT id, sender_id, content, created_at FROM dm_messages WHERE thread_id=? AND id < ? ORDER BY id DESC LIMIT 30")
-    : db.prepare("SELECT id, sender_id, content, created_at FROM dm_messages WHERE thread_id=? ORDER BY id DESC LIMIT 30")
-  ).all(...(before > 0 ? [t.id, before] : [t.id])) as { id: number; sender_id: number; content: string; created_at: number }[];
+  let q = getDb().from("dm_messages").select("id,sender_id,content,created_at").eq("thread_id", t.id);
+  if (before > 0) q = q.lt("id", before);
+  const msgs = (await must(q.order("id", { ascending: false }).limit(30))) as { id: number; sender_id: number; content: string; created_at: number }[];
   // 标记已读
   const col = t.user_a === u.id ? "a_last_read" : "b_last_read";
-  db.prepare(`UPDATE dm_threads SET ${col}=? WHERE id=?`).run(Date.now(), t.id);
+  await must(getDb().from("dm_threads").update({ [col]: Date.now() }).eq("id", t.id));
   ok(res, { messages: msgs.reverse().map((m) => ({ ...m, mine: m.sender_id === u.id })) });
-});
+}));
 // 发送
-app.post("/api/dm/threads/:id/messages", requireAuth, rateLimit(60, 60_000, "dm-send"), (req, res) => {
+app.post("/api/dm/threads/:id/messages", requireAuth, rateLimit(60, 60_000, "dm-send"), ah(async (req, res) => {
   const u = authedUser(req);
-  const t = dmThreadOf(u.id, Number(req.params.id));
+  const t = await dmThreadOf(u.id, Number(req.params.id));
   if (!t) return fail(res, 404, "会话不存在");
   const content = String(req.body?.content || "").trim().slice(0, 2000);
   if (!content) return fail(res, 400, "消息不能为空");
-  const r = db.prepare("INSERT INTO dm_messages(thread_id, sender_id, content, created_at) VALUES(?,?,?,?)").run(t.id, u.id, content, Date.now());
-  db.prepare("UPDATE dm_threads SET updated_at=? WHERE id=?").run(Date.now(), t.id);
-  ok(res, { id: Number(r.lastInsertRowid) });
-});
+  const ins = (await must(
+    getDb().from("dm_messages").insert({ thread_id: t.id, sender_id: u.id, content, created_at: Date.now() }).select("id").single(),
+  )) as { id: number };
+  await must(getDb().from("dm_threads").update({ updated_at: Date.now() }).eq("id", t.id));
+  ok(res, { id: Number(ins.id) });
+}));
 
-app.get("/api/admin/smtp", requireAdmin, (_req, res) => {
+app.get("/api/admin/smtp", requireAdmin, ah(async (_req, res) => {
+  const s = await getSettings(["smtp_host", "smtp_port", "smtp_secure", "smtp_user", "smtp_from", "smtp_from_name", "smtp_enabled", "smtp_pass_enc"]);
   ok(res, {
-    host: getSetting("smtp_host"), port: Number(getSetting("smtp_port", "465")), secure: getSetting("smtp_secure", "1") === "1",
-    user: getSetting("smtp_user"), from: getSetting("smtp_from"), fromName: getSetting("smtp_from_name"),
-    enabled: getSetting("smtp_enabled") === "1", hasPass: !!getSetting("smtp_pass_enc"),
+    host: s.get("smtp_host") || "", port: Number(s.get("smtp_port") ?? "465"), secure: (s.get("smtp_secure") ?? "1") === "1",
+    user: s.get("smtp_user") || "", from: s.get("smtp_from") || "", fromName: s.get("smtp_from_name") || "",
+    enabled: s.get("smtp_enabled") === "1", hasPass: !!s.get("smtp_pass_enc"),
   });
-});
-app.put("/api/admin/smtp", requireAdmin, (req, res) => {
+}));
+app.put("/api/admin/smtp", requireAdmin, ah(async (req, res) => {
   const b = req.body || {};
-  setSetting("smtp_host", String(b.host || "").slice(0, 120));
-  setSetting("smtp_port", String(Number(b.port) || 465));
-  setSetting("smtp_secure", b.secure === false ? "0" : "1");
-  setSetting("smtp_user", String(b.user || "").slice(0, 120));
-  setSetting("smtp_from", String(b.from || "").slice(0, 120));
-  setSetting("smtp_from_name", String(b.fromName || "").slice(0, 60));
-  setSetting("smtp_enabled", b.enabled === false ? "0" : "1");
-  if (b.pass) setSetting("smtp_pass_enc", encryptSecret(String(b.pass)));
+  await setSetting("smtp_host", String(b.host || "").slice(0, 120));
+  await setSetting("smtp_port", String(Number(b.port) || 465));
+  await setSetting("smtp_secure", b.secure === false ? "0" : "1");
+  await setSetting("smtp_user", String(b.user || "").slice(0, 120));
+  await setSetting("smtp_from", String(b.from || "").slice(0, 120));
+  await setSetting("smtp_from_name", String(b.fromName || "").slice(0, 60));
+  await setSetting("smtp_enabled", b.enabled === false ? "0" : "1");
+  if (b.pass) await setSetting("smtp_pass_enc", encryptSecret(String(b.pass)));
   ok(res);
-});
-app.post("/api/admin/smtp/test", requireAdmin, async (req, res) => {
-  const cfg = getSmtpConfig();
+}));
+app.post("/api/admin/smtp/test", requireAdmin, ah(async (req, res) => {
+  const cfg = await getSmtpConfig();
   if (!cfg) return fail(res, 400, "尚未配置可用的 SMTP（后台启用并填写主机与账号，或提供环境变量）");
   const to = String(req.body?.to || authedUser(req).email || "");
   if (!EMAIL_RE.test(to)) return fail(res, 400, "请填写有效的测试收件邮箱");
-  const r = await sendMail(to, `${cfg.fromName || getSetting("site_name", "己素")} · 测试邮件`, "这是一封 SMTP 配置测试邮件，收到即表示发信配置可用。");
+  const r = await sendMail(to, `${cfg.fromName || (await getSetting("site_name", "己素"))} · 测试邮件`, "这是一封 SMTP 配置测试邮件，收到即表示发信配置可用。");
   if (!r.ok) return fail(res, 502, `测试邮件发送失败：${r.error}`);
   ok(res, { to });
-});
+}));
 
 // ---- 天气与位置设置（和风天气 KEY + 腾讯位置服务 KEY，AES-256-GCM 加密存储，接口永不回显明文） ----
-app.get("/api/admin/geo", requireAdmin, (_req, res) => {
+app.get("/api/admin/geo", requireAdmin, ah(async (_req, res) => {
+  const s = await getSettings(["weather_enabled", "weather_qweather_key_enc", "weather_qweather_host_enc", "geo_enabled", "geo_qq_key_enc"]);
   ok(res, {
-    weather: { enabled: getSetting("weather_enabled") === "1", hasKey: !!getSetting("weather_qweather_key_enc"), hasHost: !!getSetting("weather_qweather_host_enc") },
-    geo: { enabled: getSetting("geo_enabled") === "1", hasKey: !!getSetting("geo_qq_key_enc") },
+    weather: { enabled: s.get("weather_enabled") === "1", hasKey: !!s.get("weather_qweather_key_enc"), hasHost: !!s.get("weather_qweather_host_enc") },
+    geo: { enabled: s.get("geo_enabled") === "1", hasKey: !!s.get("geo_qq_key_enc") },
   });
-});
-app.put("/api/admin/geo", requireAdmin, (req, res) => {
+}));
+app.put("/api/admin/geo", requireAdmin, ah(async (req, res) => {
   const b = req.body || {};
   if (b.weather) {
-    setSetting("weather_enabled", b.weather.enabled === false ? "0" : "1");
-    if (b.weather.clearKey) setSetting("weather_qweather_key_enc", "");
-    else if (b.weather.key) setSetting("weather_qweather_key_enc", encryptSecret(String(b.weather.key).trim().slice(0, 80)));
-    if (b.weather.clearHost) setSetting("weather_qweather_host_enc", "");
+    await setSetting("weather_enabled", b.weather.enabled === false ? "0" : "1");
+    if (b.weather.clearKey) await setSetting("weather_qweather_key_enc", "");
+    else if (b.weather.key) await setSetting("weather_qweather_key_enc", encryptSecret(String(b.weather.key).trim().slice(0, 80)));
+    if (b.weather.clearHost) await setSetting("weather_qweather_host_enc", "");
     else if (b.weather.host) {
       const hn = normalizeQweatherHost(String(b.weather.host));
       if (!hn) return fail(res, 400, "API Host 格式无效：只填主机名（如 xxx.qweatherapi.com），不要带 https://，仅允许字母、数字、点、横线");
-      setSetting("weather_qweather_host_enc", encryptSecret(hn));
+      await setSetting("weather_qweather_host_enc", encryptSecret(hn));
     }
   }
   if (b.geo) {
-    setSetting("geo_enabled", b.geo.enabled === false ? "0" : "1");
-    if (b.geo.clearKey) setSetting("geo_qq_key_enc", "");
-    else if (b.geo.key) setSetting("geo_qq_key_enc", encryptSecret(String(b.geo.key).trim().slice(0, 80)));
+    await setSetting("geo_enabled", b.geo.enabled === false ? "0" : "1");
+    if (b.geo.clearKey) await setSetting("geo_qq_key_enc", "");
+    else if (b.geo.key) await setSetting("geo_qq_key_enc", encryptSecret(String(b.geo.key).trim().slice(0, 80)));
   }
   ok(res, {
-    weather: { hasKey: !!getSetting("weather_qweather_key_enc"), hasHost: !!getSetting("weather_qweather_host_enc") },
-    geo: { hasKey: !!getSetting("geo_qq_key_enc") },
+    weather: { hasKey: !!(await getSetting("weather_qweather_key_enc")), hasHost: !!(await getSetting("weather_qweather_host_enc")) },
+    geo: { hasKey: !!(await getSetting("geo_qq_key_enc")) },
   });
-});
+}));
 
 // 和风实况：只读设置、不打日志、不回显 key
 async function qweatherNow(lat: number, lon: number): Promise<{ desc: string; temp: number } | { qerror: string }> {
-  const key = decryptSecret(getSetting("weather_qweather_key_enc"));
+  const key = decryptSecret(await getSetting("weather_qweather_key_enc"));
   if (!key) return { qerror: "未配置 API KEY" };
-  if (getSetting("weather_enabled") !== "1") return { qerror: "天气服务未启用" };
+  if ((await getSetting("weather_enabled")) !== "1") return { qerror: "天气服务未启用" };
   // 和风 API Host 必须走管理后台配置：为空即视为未配置（代码里不写死任何 host），直接回退
-  const host = normalizeQweatherHost(decryptSecret(getSetting("weather_qweather_host_enc")));
+  const host = normalizeQweatherHost(decryptSecret(await getSetting("weather_qweather_host_enc")));
   if (!host) return { qerror: "未配置 API Host（请在管理后台「天气与位置」填写和风专属 API Host）" };
   let status = 0, d: any = null;
   try {
@@ -1121,30 +1308,30 @@ async function qweatherNow(lat: number, lon: number): Promise<{ desc: string; te
   return { qerror: `和风返回 ${code}${codeMsg[d?.code ?? ""] ? `（${codeMsg[d?.code ?? ""]}）` : ""}` };
 }
 // 编辑器自动获取：有 key 走和风实况，否则 503 由客户端回退 Open-Meteo（登录态，防额度滥用）
-app.get("/api/weather/current", requireAuth, async (req, res) => {
+app.get("/api/weather/current", requireAuth, ah(async (req, res) => {
   const lat = Number(req.query.lat), lon = Number(req.query.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return fail(res, 400, "坐标无效");
   const r = await qweatherNow(lat, lon);
   if ("qerror" in r) return res.status(503).json({ ok: false });
   ok(res, { desc: r.desc, temp: r.temp });
-});
-app.post("/api/admin/geo/test-weather", requireAdmin, async (req, res) => {
+}));
+app.post("/api/admin/geo/test-weather", requireAdmin, ah(async (req, res) => {
   const lat = Number(req.body?.lat), lon = Number(req.body?.lon);
   const r = await qweatherNow(Number.isFinite(lat) ? lat : 39.9042, Number.isFinite(lon) ? lon : 116.4074);
   if ("qerror" in r) return ok(res, { ok: false, error: r.qerror });
   ok(res, { ok: true, desc: r.desc, temp: r.temp });
-});
+}));
 
 // 腾讯位置服务逆地理：只读设置、不打日志、不回显 key
-// TENCENT_GEO_API 仅用于测试时指向本地 stub，默认走官方域名
-const TENCENT_GEO_API = process.env.TENCENT_GEO_API || "https://apis.map.qq.com";
+// TENCENT_GEO_API 仅用于测试时指向本地 stub，默认走官方域名；调用时读（import 时不读）
+const tencentGeoApi = () => env("TENCENT_GEO_API", "https://apis.map.qq.com");
 async function tencentReverse(lat: number, lon: number): Promise<{ district: string; city: string; province: string; label: string } | { qerror: string }> {
-  const key = decryptSecret(getSetting("geo_qq_key_enc"));
+  const key = decryptSecret(await getSetting("geo_qq_key_enc"));
   if (!key) return { qerror: "未配置 Key" };
-  if (getSetting("geo_enabled") !== "1") return { qerror: "位置服务未启用" };
+  if ((await getSetting("geo_enabled")) !== "1") return { qerror: "位置服务未启用" };
   let status = 0, d: any = null;
   try {
-    const r = await fetch(`${TENCENT_GEO_API}/ws/geocoder/v1/?location=${lat.toFixed(5)},${lon.toFixed(5)}&key=${encodeURIComponent(key)}&get_poi=0`, { signal: AbortSignal.timeout(8000) });
+    const r = await fetch(`${tencentGeoApi()}/ws/geocoder/v1/?location=${lat.toFixed(5)},${lon.toFixed(5)}&key=${encodeURIComponent(key)}&get_poi=0`, { signal: AbortSignal.timeout(8000) });
     status = r.status;
     const text = await r.text();
     try { d = text.trim() ? JSON.parse(text) : null; } catch { d = null; }
@@ -1160,19 +1347,19 @@ async function tencentReverse(lat: number, lon: number): Promise<{ district: str
   return { qerror: `腾讯返回 ${d?.status ?? ("HTTP " + status)}${d?.message ? `（${d.message}）` : ""}` };
 }
 // 编辑器自动获取：有腾讯 key 走其逆地理，否则 503 由客户端回退 BigDataCloud（登录态，防额度滥用）
-app.get("/api/geo/reverse", requireAuth, async (req, res) => {
+app.get("/api/geo/reverse", requireAuth, ah(async (req, res) => {
   const lat = Number(req.query.lat), lon = Number(req.query.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return fail(res, 400, "坐标无效");
   const r = await tencentReverse(lat, lon);
   if ("qerror" in r) return res.status(503).json({ ok: false });
   ok(res, { ...r });
-});
-app.post("/api/admin/geo/test-geo", requireAdmin, async (req, res) => {
+}));
+app.post("/api/admin/geo/test-geo", requireAdmin, ah(async (req, res) => {
   // 固定用达州坐标验证 key 可用性与解析口径
   const r = await tencentReverse(31.21, 107.47);
   if ("qerror" in r) return ok(res, { ok: false, error: r.qerror });
   ok(res, { ok: true, ...r });
-});
+}));
 
 // 图片代理：登录态 + SSRF 防护，供分享海报加载外链图（同源回源，无 CORS 问题）。
 // SSRF：只允许 http/https、默认端口，DNS 解析后逐 IP 拦截私网/回环/链路本地；重定向逐跳重验。
@@ -1201,135 +1388,109 @@ app.get("/api/proxy-image", requireAuth, rateLimit(60, 60_000, "proxyimg"), asyn
   }
 });
 
-app.get("/api/admin/oauth", requireAdmin, (req, res) => {
+app.get("/api/admin/oauth", requireAdmin, ah(async (req, res) => {
+  const s = await getSettings([
+    "oauth_github_enabled", "oauth_github_id", "oauth_github_secret_enc",
+    "oauth_qq_enabled", "oauth_qq_id", "oauth_qq_secret_enc",
+  ]);
   const out: Record<string, unknown> = {};
   for (const p of PROVIDERS) {
-    const cfg = getProviderConfig(p);
-    out[p] = { enabled: getSetting(`oauth_${p}_enabled`) === "1", clientId: cfg.clientId, hasSecret: cfg.hasSecret, callback: callbackUri(req, p) };
+    const cfg = providerConfigFrom(s, p);
+    out[p] = { enabled: (s.get(`oauth_${p}_enabled`) ?? "0") === "1", clientId: cfg.clientId, hasSecret: cfg.hasSecret, callback: await callbackUri(req, p) };
   }
   ok(res, { providers: out });
-});
-app.put("/api/admin/oauth/:provider", requireAdmin, (req, res) => {
+}));
+app.put("/api/admin/oauth/:provider", requireAdmin, ah(async (req, res) => {
   const p = req.params.provider as Provider;
   if (!PROVIDERS.includes(p)) return fail(res, 404, "不支持的第三方");
   const b = req.body || {};
-  saveProviderConfig(p, b.enabled === true, String(b.clientId || "").slice(0, 200), b.secret ? String(b.secret) : undefined);
+  await saveProviderConfig(p, b.enabled === true, String(b.clientId || "").slice(0, 200), b.secret ? String(b.secret) : undefined);
   ok(res);
-});
-app.post("/api/admin/oauth/test", requireAdmin, (req, res) => {
+}));
+app.post("/api/admin/oauth/test", requireAdmin, ah(async (req, res) => {
   // 低成本校验：仅检查已保存配置非空与回调地址可构造，不真发 OAuth 请求
   const p = req.body?.provider as Provider;
   if (!PROVIDERS.includes(p)) return fail(res, 400, "请选择第三方平台");
-  const cfg = getProviderConfig(p);
+  const cfg = await getProviderConfig(p);
   if (!cfg.clientId || !cfg.hasSecret) return fail(res, 400, `${p === "github" ? "GitHub" : "QQ"} 配置不完整：请填写 Client ID/App ID 与密钥后保存`);
-  ok(res, { callback: callbackUri(req, p), message: "配置项完整，回调地址可正常构造" });
-});
+  ok(res, { callback: await callbackUri(req, p), message: "配置项完整，回调地址可正常构造" });
+}));
 
 // ---------- SSO（作为统一登录提供方，供云盘等自有应用跳转登录） ----------
 // 发一次性登录码：已登录用户调用，redirect_uri 必须在管理后台白名单内
-app.post("/api/sso/issue", requireAuth, rateLimit(30, 60_000, "sso-issue"), (req, res) => {
+app.post("/api/sso/issue", requireAuth, rateLimit(30, 60_000, "sso-issue"), ah(async (req, res) => {
   const redirectUri = String(req.body?.redirect_uri || "");
-  if (!isRedirectAllowed(redirectUri)) return fail(res, 400, "SSO 未启用或回调地址不在白名单内");
-  const code = issueSsoCode(authedUser(req).id);
+  if (!(await isRedirectAllowed(redirectUri))) return fail(res, 400, "SSO 未启用或回调地址不在白名单内");
+  const code = await issueSsoCode(authedUser(req).id);
   ok(res, { code });
-});
+}));
 // 验码换身份：云盘服务端用共享密钥调用，一次性，10 分钟有效
-app.post("/api/sso/verify", rateLimit(30, 60_000, "sso-verify"), (req, res) => {
-  const userId = verifySsoCode(String(req.body?.code || ""), String(req.body?.secret || ""));
+app.post("/api/sso/verify", rateLimit(30, 60_000, "sso-verify"), ah(async (req, res) => {
+  const userId = await verifySsoCode(String(req.body?.code || ""), String(req.body?.secret || ""));
   if (!userId) return fail(res, 401, "授权码无效或已过期");
-  const u = getUserById(userId);
+  const u = await getUserById(userId);
   if (!u || u.status !== "active") return fail(res, 403, "账号不可用");
   ok(res, { user: { id: u.id, username: u.username, nickname: u.nickname || u.username, role: u.role, email: u.email || "" } });
-});
-app.get("/api/admin/sso", requireAdmin, (_req, res) => {
-  const cfg = getSsoConfig();
-  ok(res, { enabled: getSetting("sso_enabled") === "1", hasSecret: cfg.hasSecret, redirectUris: cfg.redirectUris.join("\n") });
-});
-app.put("/api/admin/sso", requireAdmin, (req, res) => {
+}));
+app.get("/api/admin/sso", requireAdmin, ah(async (_req, res) => {
+  const cfg = await getSsoConfig();
+  ok(res, { enabled: (await getSetting("sso_enabled")) === "1", hasSecret: cfg.hasSecret, redirectUris: cfg.redirectUris.join("\n") });
+}));
+app.put("/api/admin/sso", requireAdmin, ah(async (req, res) => {
   const b = req.body || {};
-  saveSsoConfig(b.enabled === true, b.secret ? String(b.secret) : undefined, String(b.redirectUris || ""));
+  await saveSsoConfig(b.enabled === true, b.secret ? String(b.secret) : undefined, String(b.redirectUris || ""));
   ok(res);
-});
+}));
 
 app.get("/api/health", (_req, res) => ok(res, { time: Date.now() }));
 
 // ---------- 数据备份（导出/恢复，仅管理员） ----------
-// 导出走一次性 token（60 秒有效，用后即焚）防盗链；恢复需二次确认（前端弹窗），
-// 恢复前自动把当前库备份到 data/backups（保留最近 5 份），替换后必须重启容器生效。
+// 导出走一次性 token（60 秒有效，用后即焚）防盗链；恢复需二次确认（前端弹窗）。
+// 与旧版不同：备份是 JSON（全表 select + upsert 导入），不再是 SQLite 文件；
+// 导入为合并语义（备份里没有的行不会被删除），且恢复后立即生效、无需重启。
+// 注意：云函数请求体上限 6MB，超大库的恢复文件传不上去（见交接）；
+// 恢复前请先导一份当前备份留底——PG 模式下不再自动写 data/backups。
 const backupTokens = new Map<string, number>();
 app.post("/api/admin/backup/token", requireAdmin, (_req, res) => {
   const token = randomToken(24);
   backupTokens.set(token, Date.now() + 60_000);
   ok(res, { token });
 });
-app.get("/api/admin/backup/download", (req, res) => {
+app.get("/api/admin/backup/download", ah(async (req, res) => {
   const token = String(req.query.token || "");
   const exp = backupTokens.get(token);
   backupTokens.delete(token);
   if (!exp || exp < Date.now()) return fail(res, 403, "下载凭证无效或已过期，请重新点击导出");
-  try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* ignore */ }
+  const data = await exportAllTables();
   const t = new Date();
   const stamp = `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}${String(t.getDate()).padStart(2, "0")}-${String(t.getHours()).padStart(2, "0")}${String(t.getMinutes()).padStart(2, "0")}${String(t.getSeconds()).padStart(2, "0")}`;
-  res.setHeader("Content-Type", "application/octet-stream");
-  res.setHeader("Content-Disposition", `attachment; filename="notepro-backup-${stamp}.db"`);
-  res.sendFile(DB_PATH);
-});
-const backupUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } });
-app.post("/api/admin/backup/restore", requireAdmin, backupUpload.single("file"), (req, res) => {
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Content-Disposition", `attachment; filename="notepro-backup-${stamp}.json"`);
+  res.send(JSON.stringify({ version: 1, exportedAt: Date.now(), tables: data }));
+}));
+const backupUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 6 * 1024 * 1024 } });
+app.post("/api/admin/backup/restore", requireAdmin, backupUpload.single("file"), ah(async (req, res) => {
   const buf = req.file?.buffer;
-  if (!buf || buf.length < 100) return fail(res, 400, "未收到有效的备份文件");
-  if (buf.subarray(0, 16).toString() !== "SQLite format 3\0") return fail(res, 400, "文件不是有效的 SQLite 数据库");
-  // 校验表结构：先写临时文件只读打开检查
-  const tmp = join(DATA_DIR, `restore-check-${Date.now()}.db`);
-  try {
-    writeFileSync(tmp, buf);
-    const chk = new DatabaseSync(tmp, { readOnly: true });
-    try {
-      const tables = new Set(
-        (chk.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name)
-      );
-      for (const t of ["users", "notes", "settings", "comments", "oauth_accounts", "sessions"]) {
-        if (!tables.has(t)) throw new Error(`缺少数据表：${t}`);
-      }
-      chk.exec("PRAGMA quick_check");
-    } finally { chk.close(); }
-  } catch (e) {
-    try { unlinkSync(tmp); } catch { /* ignore */ }
-    return fail(res, 400, `备份文件校验失败：${(e as Error).message}`);
+  if (!buf || buf.length < 10) return fail(res, 400, "未收到有效的备份文件");
+  let json: unknown;
+  try { json = JSON.parse(buf.toString("utf8")); } catch { return fail(res, 400, "文件不是有效的 JSON 备份"); }
+  if (!json || typeof json !== "object" || Array.isArray(json)) return fail(res, 400, "备份格式无效");
+  const tables = (json as { tables?: unknown }).tables;
+  if (!tables || typeof tables !== "object" || Array.isArray(tables)) return fail(res, 400, "备份文件缺少 tables");
+  for (const t of ["users", "notes", "settings", "comments", "oauth_accounts", "sessions"]) {
+    if (!Array.isArray((tables as Record<string, unknown>)[t])) return fail(res, 400, `备份文件缺少数据表：${t}`);
   }
-  try { unlinkSync(tmp); } catch { /* ignore */ }
-  // 恢复前先备份当前库到 data/backups（最多保留 5 份）
-  try {
-    const bdir = join(DATA_DIR, "backups");
-    mkdirSync(bdir, { recursive: true });
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    const t = new Date();
-    const stamp = `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}${String(t.getDate()).padStart(2, "0")}-${String(t.getHours()).padStart(2, "0")}${String(t.getMinutes()).padStart(2, "0")}${String(t.getSeconds()).padStart(2, "0")}`;
-    copyFileSync(DB_PATH, join(bdir, `notepro-${stamp}.db`));
-    const olds = readdirSync(bdir).filter((f) => f.startsWith("notepro-") && f.endsWith(".db")).sort();
-    while (olds.length > 5) { try { unlinkSync(join(bdir, olds.shift()!)); } catch { /* ignore */ } }
-  } catch (e) {
-    return fail(res, 500, `备份当前数据库失败，已中止恢复：${(e as Error).message}`);
-  }
-  try {
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    writeFileSync(DB_PATH, buf);
-    for (const suf of ["-wal", "-shm"]) { try { unlinkSync(DB_PATH + suf); } catch { /* ignore */ } }
-  } catch (e) {
-    return fail(res, 500, `写入备份失败：${(e as Error).message}`);
-  }
-  console.log("[backup] database restored from upload; container restart required");
-  ok(res, { message: "备份已恢复并保留了恢复前自动备份（data/backups）。请重启容器后生效，重建前站点将暂停服务。" });
-  // 关闭旧句柄：后续请求直接报错，避免静默写入已脱离的旧文件
-  setImmediate(() => { try { db.close(); } catch { /* ignore */ } });
-});
+  await importAllTables(tables);
+  console.log("[backup] database restored from JSON backup");
+  ok(res, { message: "备份已恢复，立即生效，无需重启。" });
+}));
 
 // ---------- 前端静态与 SPA 回退 ----------
 // 部分浏览器会兜底请求 /favicon.ico，统一跳到当前生效图标
-app.get("/favicon.ico", (_req, res) => {
+app.get("/favicon.ico", ah(async (_req, res) => {
   res.set("Cache-Control", "no-cache");
-  res.redirect(302, effectiveIcon());
-});
+  res.redirect(302, await effectiveIcon());
+}));
 
 const PUBLIC_DIR = join(process.cwd(), "dist", "public");
 if (existsSync(PUBLIC_DIR)) {
@@ -1366,10 +1527,10 @@ if (existsSync(PUBLIC_DIR)) {
     return `<style id="np-accent">:root{--accent:${hex};--accent-dark:${shade(hex, -0.15)};--accent-soft:${mix(hex, "#ffffff", 0.12)};--on-accent:${onL}}` +
       `[data-theme="dark"]{--accent:${dAcc};--accent-dark:${shade(hex, 0.42)};--accent-soft:${mix(hex, "#201d19", 0.30)};--on-accent:${onD}}</style>`;
   };
-  const renderIndex = (): string => {
+  const renderIndex = async (): Promise<string> => {
     if (indexCache === null) indexCache = readFileSync(join(PUBLIC_DIR, "index.html"), "utf8");
-    const s = sitePayload();
-    const icon = escHtml(effectiveIcon());
+    const s = await sitePayload();
+    const icon = escHtml(s.logo || DEFAULT_ICON);
     const title = escHtml(s.subtitle ? `${s.name} - ${s.subtitle}` : s.name);
     const boot = JSON.stringify(s).replace(/</g, "\\u003c");
     return indexCache
@@ -1379,32 +1540,30 @@ if (existsSync(PUBLIC_DIR)) {
       .replace(/<link rel="apple-touch-icon"[^>]*>/, `<link rel="apple-touch-icon" href="${icon}" />`)
       .replace("</head>", `${accentStyle(s.accent)}<script>window.__NP_SITE__=${boot}</script></head>`);
   };
-  app.get("*", (req, res, next) => {
+  app.get("*", ah(async (req, res, next) => {
     if (req.path.startsWith("/api/") || req.path.startsWith("/uploads/")) return next();
     res.set("Cache-Control", "no-cache");
-    res.type("html").send(renderIndex());
+    res.type("html").send(await renderIndex());
+  }));
+}
+
+// 异步路由统一错误处理：DB 未配置等异常一律返回干净的 500 JSON，不泄露内部细节、不退出进程。
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  console.error("[error]", err instanceof Error ? err.message : err);
+  if (!res.headersSent) res.status(500).json({ ok: false, error: "服务器内部错误" });
+});
+
+// 模块顶层无副作用：到期清理已改由 GET /api/notes、GET /api/notes/:id 顺带触发
+// 与 POST /api/admin/expire 手动触发；import 时不跑任何 DB 操作、不建目录、不写文件。
+
+// 直接运行 node dist/server/index.js 时才起 HTTP 服务；
+// 被云函数入口 import 时只导出 app、不 listen（监听由平台接管）。
+const isMainEntry =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMainEntry) {
+  // PORT 调用时读（import 时不读业务环境变量）
+  const port = envInt("PORT", 3001);
+  app.listen(port, () => {
+    console.log(`NotePro server listening on :${port}`);
   });
 }
-
-// 到期自动删除：每 10 分钟检查一次，删除 expires_at 已到的笔记（含其上传文件）
-function deleteExpiredNotes() {
-  try {
-    const now = Date.now();
-    const rows = db.prepare("SELECT id, content FROM notes WHERE expires_at IS NOT NULL AND expires_at <= ?").all(now) as { id: number; content: string }[];
-    for (const r of rows) {
-      const paths = localImagePathsOf(r.content);
-      db.prepare("DELETE FROM comments WHERE note_id=?").run(r.id);
-      db.prepare("DELETE FROM notes WHERE id=?").run(r.id);
-      if (paths.length) cleanupOrphanedImages(paths, r.id);
-    }
-    if (rows.length) console.log(`[expiry] deleted ${rows.length} expired note(s)`);
-  } catch (e) {
-    console.error("[expiry] failed:", (e as Error).message);
-  }
-}
-setInterval(deleteExpiredNotes, 10 * 60 * 1000);
-deleteExpiredNotes();
-
-app.listen(PORT, () => {
-  console.log(`NotePro server listening on :${PORT}`);
-});

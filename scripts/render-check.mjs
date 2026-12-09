@@ -1,6 +1,7 @@
 // NotePro 渲染检查：桌面 1366 + 手机 390 横向溢出量测 + 关键交互断言
+// 需要真实 PG：MY_PG_URL / MY_PG_SECRET_KEY 走进程环境变量传入（同 e2e.mjs）
 // 覆盖：颜色标记渲染/注入失效、编辑器「发布」+颜色工具+预览同步、抽屉恒高与背景锁定、
-// 抽屉登录区精简、管理后台并入用户中心（#admin 深链、普通用户不可见）、我的独白更名与无标题不造假标题
+// 抽屉登录区精简、管理后台并入用户中心（#admin 深链、普通用户不可见）、我的笔记更名与无标题不造假标题
 import { spawn } from "node:child_process";
 import { chromium } from "playwright-core";
 import { rmSync, mkdirSync, readFileSync } from "node:fs";
@@ -17,7 +18,7 @@ mkdirSync(OUT, { recursive: true });
 
 const server = spawn("node", ["dist/server/index.js"], {
   cwd: "/home/hatch/workspace/work/notepro",
-  env: { ...process.env, NODE_ENV: "production", PORT: String(PORT), SESSION_SECRET: "render-secret", DATA_DIR: DATA, STORAGE_DIR: `${DATA}/storage` },
+  env: { ...process.env, NODE_ENV: "production", PORT: String(PORT), SESSION_SECRET: "render-secret" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let log = "";
@@ -83,12 +84,12 @@ async function main() {
     content: "我是[color=#e03131]中国人[/color]，这句只有后半句是红的。\n\n注入用例一 [color=#123456\" onerror=\"alert(1)]不应该生效[/color]\n\n注入用例二 [color=red]不是十六进制[/color] 与 [color=#12345]位数不对[/color] 与 <img src=\"x\" onerror=\"alert(2)\">\n\n正常嵌套 [color=#1971c2]带 `代码` 的蓝字[/color] 完。",
     tags: ["渲染检查"], visibility: "public",
   });
-  // 无标题（单行正文）与有真标题各一篇：验证「我的独白」列表不造假标题
-  await admin.req("POST", "/api/notes", { content: "无标题独白正文只有一行", visibility: "public" });
-  await admin.req("POST", "/api/notes", { title: "有标题的独白", content: "这篇有真标题，正文是这一行。", visibility: "public" });
+  // 无标题（单行正文）与有真标题各一篇：验证「我的笔记」列表不造假标题
+  await admin.req("POST", "/api/notes", { content: "无标题笔记正文只有一行", visibility: "public" });
+  await admin.req("POST", "/api/notes", { title: "有标题的笔记", content: "这篇有真标题，正文是这一行。", visibility: "public" });
   // 垫高信息流，保证窄屏下页面可滚动（抽屉锁滚动断言的前置条件）
   for (let i = 1; i <= 8; i++) {
-    await admin.req("POST", "/api/notes", { content: `占位独白 ${i}，用来把首页信息流撑到可滚动。`, tags: ["渲染检查"], visibility: "public" });
+    await admin.req("POST", "/api/notes", { content: `占位笔记 ${i}，用来把首页信息流撑到可滚动。`, tags: ["渲染检查"], visibility: "public" });
   }
   const bob = makeClient();
   await bob.register("bob", "bob@example.com", "bob12345");
@@ -201,7 +202,7 @@ async function main() {
     Math.abs(sliderGeo.ratio - 120 / 320) < 0.03, JSON.stringify(sliderGeo));
   await ctx.close();
 
-  // ---------- 桌面 1366 管理员：菜单 / 用户中心后台标签 / 我的独白 / 编辑器 ----------
+  // ---------- 桌面 1366 管理员：菜单 / 用户中心后台标签 / 我的笔记 / 编辑器 ----------
   ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
   await ctx.addCookies([{ name: "np_session", value: adminToken, domain: "127.0.0.1", path: "/" }]);
   page = await ctx.newPage();
@@ -210,15 +211,15 @@ async function main() {
   await page.waitForTimeout(300);
   const menuTexts = (await page.locator(".user-menu button").allTextContents()).map((t) => t.trim());
   expect("桌面管理员：头像菜单已无「管理后台」", !menuTexts.some((t) => t.includes("管理后台")), menuTexts.join("/"));
-  expect("桌面管理员：头像菜单为 用户中心/我的独白/退出登录 且无「我的笔记」残留",
-    ["用户中心", "我的独白", "退出登录"].every((x) => menuTexts.some((t) => t === x)) && !menuTexts.some((t) => t.includes("我的笔记")), menuTexts.join("/"));
+  expect("桌面管理员：头像菜单为 用户中心/我的笔记/退出登录 且无「我的独白」残留",
+    ["用户中心", "我的笔记", "退出登录"].every((x) => menuTexts.some((t) => t === x)) && !menuTexts.some((t) => t.includes("我的独白")), menuTexts.join("/"));
   await page.keyboard.press("Escape");
 
   await page.goto(BASE + "/#me", { waitUntil: "networkidle" });
   await shot(page, "user-center", 1366);
   const navTexts = (await page.locator(".me-nav .me-tabs > button").allTextContents()).map((t) => t.trim());
-  expect("桌面管理员：用户中心标签序 个人资料/账号安全/我的独白/第三方账号/管理后台",
-    JSON.stringify(navTexts) === JSON.stringify(["个人资料", "账号安全", "我的独白", "第三方账号", "管理后台"]), navTexts.join("/"));
+  expect("桌面管理员：用户中心标签序 个人资料/账号安全/我的笔记/第三方账号/管理后台",
+    JSON.stringify(navTexts) === JSON.stringify(["个人资料", "账号安全", "我的笔记", "第三方账号", "管理后台"]), navTexts.join("/"));
   await page.locator(".me-nav .me-tabs > button", { hasText: "管理后台" }).click();
   await page.locator(".me-main .stat-card").first().waitFor({ timeout: 5000 }).catch(() => {});
   const segTexts = (await page.locator(".me-main .seg button").allTextContents()).map((t) => t.trim());
@@ -236,31 +237,31 @@ async function main() {
   });
   expect("桌面后台：保存/测试按钮同行等高", !!dBtnRow && dBtnRow.length === 2 && dBtnRow[0].h === dBtnRow[1].h && dBtnRow[0].h > 0, JSON.stringify(dBtnRow));
 
-  await page.locator(".me-nav .me-tabs > button", { hasText: "我的独白" }).click();
+  await page.locator(".me-nav .me-tabs > button", { hasText: "我的笔记" }).click();
   await page.waitForTimeout(600);
   const listCheck = await page.evaluate(() => {
     const items = [...document.querySelectorAll(".my-note-item")];
-    const untitled = items.find((it) => it.textContent.includes("无标题独白正文只有一行"));
-    const titled = items.find((it) => it.textContent.includes("有标题的独白"));
+    const untitled = items.find((it) => it.textContent.includes("无标题笔记正文只有一行"));
+    const titled = items.find((it) => it.textContent.includes("有标题的笔记"));
     const colorItem = items.find((it) => it.textContent.includes("颜色渲染检查"));
     const count = (s, sub) => s.split(sub).length - 1;
     return {
-      oldNameGone: !document.body.innerText.includes("我的笔记"),
+      oldNameGone: !document.body.innerText.includes("我的独白"),
       panelHeading: document.querySelector(".me-main .panel h3")?.textContent || "",
       untitledFound: !!untitled,
       untitledHasFakeTitle: untitled ? !!untitled.querySelector(".my-note-title") : null,
-      untitledOccurrences: untitled ? count(untitled.textContent, "无标题独白正文只有一行") : -1,
+      untitledOccurrences: untitled ? count(untitled.textContent, "无标题笔记正文只有一行") : -1,
       titledTitleText: titled ? (titled.querySelector(".my-note-title")?.textContent || "") : "",
       titledHasBody: titled ? titled.textContent.includes("这篇有真标题，正文是这一行。") : false,
       colorRedSpan: colorItem ? !!colorItem.querySelector('span[style*="color:#e03131"]') : null,
     };
   });
-  expect("我的独白：面板标题已更名", listCheck.panelHeading === "我的独白", listCheck.panelHeading);
-  expect("更名零残留：用户中心页无「我的笔记」文案", listCheck.oldNameGone);
-  expect("我的独白：无标题笔记不造标题行", listCheck.untitledFound && listCheck.untitledHasFakeTitle === false, JSON.stringify(listCheck));
-  expect("我的独白：无标题正文只出现一次（不重复）", listCheck.untitledOccurrences === 1, `occ=${listCheck.untitledOccurrences}`);
-  expect("我的独白：有标题笔记标题行+预览正常", listCheck.titledTitleText.trim() === "有标题的独白" && listCheck.titledHasBody, JSON.stringify(listCheck));
-  expect("我的独白：预览渲染红色 span（同一渲染器）", listCheck.colorRedSpan === true, JSON.stringify(listCheck));
+  expect("我的笔记：面板标题已更名", listCheck.panelHeading === "我的笔记", listCheck.panelHeading);
+  expect("更名零残留：用户中心页无「我的独白」文案", listCheck.oldNameGone);
+  expect("我的笔记：无标题笔记不造标题行", listCheck.untitledFound && listCheck.untitledHasFakeTitle === false, JSON.stringify(listCheck));
+  expect("我的笔记：无标题正文只出现一次（不重复）", listCheck.untitledOccurrences === 1, `occ=${listCheck.untitledOccurrences}`);
+  expect("我的笔记：有标题笔记标题行+预览正常", listCheck.titledTitleText.trim() === "有标题的笔记" && listCheck.titledHasBody, JSON.stringify(listCheck));
+  expect("我的笔记：预览渲染红色 span（同一渲染器）", listCheck.colorRedSpan === true, JSON.stringify(listCheck));
 
   await page.goto(BASE + "/#admin", { waitUntil: "networkidle" });
   await page.locator(".me-main .stat-card").first().waitFor({ timeout: 5000 }).catch(() => {});
@@ -330,7 +331,7 @@ async function main() {
     title: document.querySelector(".share-card h1")?.textContent || "",
     body: document.querySelector(".share-card .markdown")?.textContent || "",
   }));
-  expect("/n/<id>：公开独白正常渲染", pubPage.title.includes("只读页检查帖") && pubPage.body.includes("公开正文内容"), JSON.stringify(pubPage));
+  expect("/n/<id>：公开笔记正常渲染", pubPage.title.includes("只读页检查帖") && pubPage.body.includes("公开正文内容"), JSON.stringify(pubPage));
   await page.goto(BASE + `/n/${rnPrivId}`, { waitUntil: "networkidle" });
   const privPage = await page.evaluate(() => document.body.innerText);
   expect("/n/<id>：私密笔记 404 友好页", privPage.includes("不存在或已失效"), privPage.slice(0, 60));

@@ -3,9 +3,9 @@ import { api, bootSite, cacheSite, applyAccent, fmtTime, type NoteInfo, type Sit
 import { Avatar, GithubIcon, Lightbox, LocationBadge, WeatherBadge, imageHit } from "./components";
 import { renderMarkdown } from "./md";
 
-// 独立分享页（/s/<token> 真实路径）与公开独白只读页（/n/<id>）：极简品牌行 + 笔记正文 + 页脚备案，无任何作者控件
+// 独立分享页（/s/<token> 真实路径）与公开笔记只读页（/n/<id>）：极简品牌行 + 笔记正文 + 页脚备案，无任何作者控件
 export function SharePage({ token, noteId }: { token?: string; noteId?: number }) {
-  // 初始站点信息与主应用同口径：服务端注入/本地缓存，未就绪时品牌区只占位，不闪蓝 N 与默认名
+  // 初始站点信息与主应用同口径：本地缓存，未就绪时品牌区只占位，不闪蓝 N 与默认名
   const [site, setSite] = useState<SiteInfo | null>(() => {
     const s = bootSite();
     if (s?.accent) applyAccent(s.accent);
@@ -27,7 +27,7 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
     return () => { dead = true; };
   }, [fetchUrl]);
   useEffect(() => {
-    if (note) document.title = `${note.title || (token ? "分享独白" : "独白")}${site ? ` - ${site.name}` : ""}`;
+    if (note) document.title = `${note.title || (token ? "分享笔记" : "笔记")}${site ? ` - ${site.name}` : ""}`;
   }, [note, site, token]);
 
   return (

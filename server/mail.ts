@@ -1,39 +1,41 @@
 import nodemailer from "nodemailer";
-import { db, getSetting, setSetting } from "./db.js";
+import { getDb, must, setSetting, getSettings } from "./db.js";
 import { encryptSecret, decryptSecret, sha256, randomToken } from "./util.js";
+import { env } from "./env.js";
 
 // ---------- SMTP 配置（后台优先 → env 回退）----------
 export interface SmtpConfig {
   host: string; port: number; secure: boolean; user: string; pass: string;
   from: string; fromName: string; enabled: boolean;
 }
-export function getSmtpConfig(): SmtpConfig | null {
-  const enabled = getSetting("smtp_enabled") === "1";
-  const host = getSetting("smtp_host");
-  const user = getSetting("smtp_user");
+export async function getSmtpConfig(): Promise<SmtpConfig | null> {
+  const s = await getSettings(["smtp_enabled", "smtp_host", "smtp_port", "smtp_secure", "smtp_user", "smtp_pass_enc", "smtp_from", "smtp_from_name"]);
+  const enabled = s.get("smtp_enabled") === "1";
+  const host = s.get("smtp_host") || "";
+  const user = s.get("smtp_user") || "";
   if (enabled && host && user) {
     return {
       host,
-      port: Number(getSetting("smtp_port", "465")) || 465,
-      secure: getSetting("smtp_secure", "1") === "1",
+      port: Number(s.get("smtp_port") || "465") || 465,
+      secure: (s.get("smtp_secure") || "1") === "1",
       user,
-      pass: decryptSecret(getSetting("smtp_pass_enc")),
-      from: getSetting("smtp_from") || user,
-      fromName: getSetting("smtp_from_name"),
+      pass: decryptSecret(s.get("smtp_pass_enc") || ""),
+      from: s.get("smtp_from") || user,
+      fromName: s.get("smtp_from_name") || "",
       enabled: true,
     };
   }
-  const eHost = process.env.SMTP_HOST || "";
-  const eUser = process.env.SMTP_USER || "";
+  const eHost = env("SMTP_HOST");
+  const eUser = env("SMTP_USER");
   if (eHost && eUser) {
     return {
       host: eHost,
-      port: Number(process.env.SMTP_PORT || "465") || 465,
-      secure: (process.env.SMTP_SECURE || "true") !== "false",
+      port: Number(env("SMTP_PORT", "465")) || 465,
+      secure: env("SMTP_SECURE", "true") !== "false",
       user: eUser,
-      pass: process.env.SMTP_PASS || "",
-      from: process.env.SMTP_FROM || eUser,
-      fromName: process.env.SMTP_FROM_NAME || "",
+      pass: env("SMTP_PASS"),
+      from: env("SMTP_FROM") || eUser,
+      fromName: env("SMTP_FROM_NAME"),
       enabled: true,
     };
   }
@@ -48,7 +50,7 @@ const PURPOSE_LABEL: Record<string, string> = {
 };
 
 export async function sendMail(to: string, subject: string, text: string, html?: string): Promise<{ ok: boolean; error?: string; logged?: boolean }> {
-  const cfg = getSmtpConfig();
+  const cfg = await getSmtpConfig();
   if (!cfg) {
     console.log(`[email-code] SMTP 未配置，邮件本应发送至 ${to}：${subject} | ${text}`);
     return { ok: true, logged: true };
@@ -69,35 +71,61 @@ export async function sendMail(to: string, subject: string, text: string, html?:
 // ---------- 邮箱验证码：6 位 / 10 分钟 / 60 秒重发，purpose 隔离 ----------
 export async function sendEmailCode(email: string, purpose: string): Promise<{ ok: boolean; error?: string; retryAfter?: number }> {
   const now = Date.now();
-  const last = db.prepare("SELECT created_at FROM email_codes WHERE email=? AND purpose=? ORDER BY id DESC LIMIT 1")
-    .get(email, purpose) as { created_at: number } | undefined;
+  const lastRows = (await must(
+    getDb().from("email_codes").select("created_at")
+      .eq("email", email).eq("purpose", purpose)
+      .order("id", { ascending: false }).limit(1),
+  )) as { created_at: number }[];
+  const last = lastRows[0];
   if (last && now - last.created_at < 60_000) {
     return { ok: false, error: "发送过于频繁，请 60 秒后再试", retryAfter: Math.ceil((60_000 - (now - last.created_at)) / 1000) };
   }
   const code = String(Math.floor(100000 + Math.random() * 900000));
-  db.prepare("INSERT INTO email_codes(email,purpose,code_hash,expires_at,created_at) VALUES(?,?,?,?,?)")
-    .run(email, purpose, sha256(`${email}|${purpose}|${code}`), now + 10 * 60_000, now);
+  await must(getDb().from("email_codes").insert({
+    email, purpose, code_hash: sha256(`${email}|${purpose}|${code}`),
+    expires_at: now + 10 * 60_000, created_at: now,
+  }));
   const label = PURPOSE_LABEL[purpose] || "验证";
-  const site = getSetting("site_name", "己素");
-  const fromName = (() => { const c = getSmtpConfig(); return c?.fromName || site; })();
+  const s = await getSettings(["site_name", "site_icp", "site_url", "site_logo"]);
+  const site = s.get("site_name") || "己素";
+  const icp = s.get("site_icp") || "";
+  const siteUrl = (s.get("site_url") || "").replace(/\/$/, "");
+  const siteLogo = s.get("site_logo") || "";
+  const year = new Date().getFullYear();
+  const smtpCfg = await getSmtpConfig();
+  const fromName = smtpCfg?.fromName || site;
   const subject = `${fromName} · ${label}验证码`;
-  const text = `您正在${label}，验证码是 ${code}（10 分钟内有效）。如非本人操作请忽略。`;
+  // 邮件内图片必须是绝对地址：logo = 站点地址 + logo 路径；无 logo 配置时用默认图标
+  const logoUrl = siteUrl ? `${siteUrl}${siteLogo || "/favicon-32.png?v=2"}` : "";
+  const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const footer = `© ${year} ${site} · Jisu${icp ? ` · ${icp}` : ""}`;
+  const text = `您正在${label}，验证码是 ${code}（10 分钟内有效）。如非本人操作请忽略。${siteUrl ? `\n${site}：${siteUrl}` : ""}\n\n此邮件由系统自动发送，请勿直接回复。如非本人操作，请忽略本邮件。\n${footer}`;
   const html = `<div style="font-family:Arial,'Microsoft YaHei',sans-serif;max-width:560px;margin:0 auto;border:1px solid #dadce0;padding:24px">
-  <h2 style="color:#1a73e8;margin:0 0 12px">${site} · ${label}验证码</h2>
+  ${logoUrl ? `<a href="${esc(siteUrl)}" style="display:inline-block;text-decoration:none"><img src="${esc(logoUrl)}" alt="${esc(site)}" style="height:38px;display:block" /></a>` : ""}
+  <h2 style="color:#1a73e8;margin:${logoUrl ? "16px" : "0"} 0 12px">${esc(site)} · ${label}验证码</h2>
   <p style="color:#3c4043;font-size:14px">您正在${label}，验证码是：</p>
   <p style="font-size:28px;letter-spacing:6px;color:#202124;margin:12px 0"><strong>${code}</strong></p>
-  <p style="color:#80868b;font-size:12px">10 分钟内有效。如非本人操作，请忽略本邮件。</p></div>`;
+  <p style="color:#80868b;font-size:12px">10 分钟内有效。</p>
+  <hr style="border:none;border-top:1px solid #dadce0;margin:20px 0 12px" />
+  <p style="color:#80868b;font-size:12px;margin:0 0 4px">此邮件由系统自动发送，请勿直接回复。如非本人操作，请忽略本邮件。</p>
+  <p style="color:#80868b;font-size:12px;margin:0">${esc(footer)}</p></div>`;
   const r = await sendMail(email, subject, text, html);
   if (!r.ok) return { ok: false, error: `邮件发送失败：${r.error}` };
   if (r.logged) console.log(`[email-code] ${email} (${purpose}) 验证码：${code}`);
   return { ok: true };
 }
 
-export function verifyEmailCode(email: string, purpose: string, code: string): boolean {
-  const row = db.prepare("SELECT id FROM email_codes WHERE email=? AND purpose=? AND code_hash=? AND consumed=0 AND expires_at>? ORDER BY id DESC LIMIT 1")
-    .get(email, purpose, sha256(`${email}|${purpose}|${code}`), Date.now()) as { id: number } | undefined;
+export async function verifyEmailCode(email: string, purpose: string, code: string): Promise<boolean> {
+  const rows = (await must(
+    getDb().from("email_codes").select("id")
+      .eq("email", email).eq("purpose", purpose)
+      .eq("code_hash", sha256(`${email}|${purpose}|${code}`))
+      .eq("consumed", 0).gt("expires_at", Date.now())
+      .order("id", { ascending: false }).limit(1),
+  )) as { id: number }[];
+  const row = rows[0];
   if (!row) return false;
-  db.prepare("UPDATE email_codes SET consumed=1 WHERE id=?").run(row.id);
+  await must(getDb().from("email_codes").update({ consumed: 1 }).eq("id", row.id));
   return true;
 }
 
@@ -123,11 +151,11 @@ function scenery(seed: number): string {
   return shapes;
 }
 
-export function createSliderChallenge(): { id: string; bg: string; piece: string; y: number } {
+export async function createSliderChallenge(): Promise<{ id: string; bg: string; piece: string; y: number }> {
   const id = randomToken(12);
   const answer = 40 + Math.floor(Math.random() * (SLIDER_W - PIECE - 60));
   const seed = Math.floor(Math.random() * 1e9);
-  db.prepare("INSERT INTO slider_challenges(id,answer,expires_at) VALUES(?,?,?)").run(id, answer, Date.now() + 5 * 60_000);
+  await must(getDb().from("slider_challenges").insert({ id, answer, expires_at: Date.now() + 5 * 60_000 }));
   const py = 30 + Math.floor(Math.random() * (SLIDER_H - PIECE - 60));
   const shapes = scenery(seed);
   const gapPath = `M ${answer} ${py} h ${PIECE} v ${PIECE} h -${PIECE} Z`;
@@ -140,35 +168,37 @@ export function createSliderChallenge(): { id: string; bg: string; piece: string
   return { id, bg, piece, y: py };
 }
 
-export function verifySlider(challengeId: string, x: number): { ok: boolean; ticket?: string; error?: string } {
-  const row = db.prepare("SELECT answer, expires_at, used FROM slider_challenges WHERE id=?").get(challengeId) as
-    { answer: number; expires_at: number; used: number } | undefined;
+export async function verifySlider(challengeId: string, x: number): Promise<{ ok: boolean; ticket?: string; error?: string }> {
+  const row = (await must(
+    getDb().from("slider_challenges").select("answer,expires_at,used").eq("id", challengeId).maybeSingle(),
+  )) as { answer: number; expires_at: number; used: number } | null;
   if (!row || row.used || row.expires_at < Date.now()) return { ok: false, error: "滑块验证已过期，请刷新" };
-  db.prepare("UPDATE slider_challenges SET used=1 WHERE id=?").run(challengeId);
+  await must(getDb().from("slider_challenges").update({ used: 1 }).eq("id", challengeId));
   if (Math.abs(x - row.answer) > 8) return { ok: false, error: "滑块位置不正确，请重试" };
   const ticket = randomToken(24);
-  db.prepare("INSERT INTO tickets(token,expires_at) VALUES(?,?)").run(ticket, Date.now() + 5 * 60_000);
+  await must(getDb().from("tickets").insert({ token: ticket, expires_at: Date.now() + 5 * 60_000 }));
   return { ok: true, ticket };
 }
 
-export function consumeTicket(token: string | undefined): boolean {
+export async function consumeTicket(token: string | undefined): Promise<boolean> {
   if (!token) return false;
-  const row = db.prepare("SELECT expires_at, consumed FROM tickets WHERE token=?").get(token) as
-    { expires_at: number; consumed: number } | undefined;
+  const row = (await must(
+    getDb().from("tickets").select("expires_at,consumed").eq("token", token).maybeSingle(),
+  )) as { expires_at: number; consumed: number } | null;
   if (!row || row.consumed || row.expires_at < Date.now()) return false;
-  db.prepare("UPDATE tickets SET consumed=1 WHERE token=?").run(token);
+  await must(getDb().from("tickets").update({ consumed: 1 }).eq("token", token));
   return true;
 }
 
 // ---------- 点字验证（替代滑块）：点击图片中指定的汉字 ----------
 export const WORD_W = 300;
-export const WORD_H = 140;
+export const WORD_H = 110;
 const WORD_CHARS = ["人","大","小","中","上","下","左","右","天","地","日","月","水","火","木","金","土","好","学","乐","爱","心","手","目","耳","口","山","石","田","力"];
 const WORD_COUNT = 6;      // 图中总字数
 const WORD_TARGET = 3;     // 需按序点击的字数
 const WORD_TOL = 26;       // 点击容差（像素）
 
-export function createWordChallenge(): { id: string; svg: string; targets: string[] } {
+export async function createWordChallenge(): Promise<{ id: string; svg: string; targets: string[] }> {
   const id = randomToken(12);
   // 随机选 6 个不重复的字
   const pool = [...WORD_CHARS].sort(() => Math.random() - 0.5);
@@ -198,16 +228,19 @@ export function createWordChallenge(): { id: string; svg: string; targets: strin
     `<text x="${p.x}" y="${p.y}" font-size="30" fill="#1a1a1a" font-family="sans-serif" text-anchor="middle" dominant-baseline="middle">${p.ch}</text>`
   ).join("");
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${WORD_W}" height="${WORD_H}" viewBox="0 0 ${WORD_W} ${WORD_H}"><rect width="${WORD_W}" height="${WORD_H}" fill="#f2f6fc"/>${deco}${texts}</svg>`;
-  db.prepare("INSERT INTO word_challenges(id,chars_json,targets_json,expires_at) VALUES(?,?,?,?)")
-    .run(id, JSON.stringify(placed), JSON.stringify(targets), Date.now() + 5 * 60_000);
+  await must(getDb().from("word_challenges").insert({
+    id, chars_json: JSON.stringify(placed), targets_json: JSON.stringify(targets),
+    expires_at: Date.now() + 5 * 60_000,
+  }));
   return { id, svg, targets };
 }
 
-export function verifyWord(challengeId: string, points: { x: number; y: number }[]): { ok: boolean; ticket?: string; error?: string } {
-  const row = db.prepare("SELECT chars_json, targets_json, expires_at, used FROM word_challenges WHERE id=?").get(challengeId) as
-    { chars_json: string; targets_json: string; expires_at: number; used: number } | undefined;
+export async function verifyWord(challengeId: string, points: { x: number; y: number }[]): Promise<{ ok: boolean; ticket?: string; error?: string }> {
+  const row = (await must(
+    getDb().from("word_challenges").select("chars_json,targets_json,expires_at,used").eq("id", challengeId).maybeSingle(),
+  )) as { chars_json: string; targets_json: string; expires_at: number; used: number } | null;
   if (!row || row.used || row.expires_at < Date.now()) return { ok: false, error: "验证已过期，请刷新" };
-  db.prepare("UPDATE word_challenges SET used=1 WHERE id=?").run(challengeId);
+  await must(getDb().from("word_challenges").update({ used: 1 }).eq("id", challengeId));
   let placed: { ch: string; x: number; y: number }[];
   let targets: string[];
   try {
@@ -226,7 +259,7 @@ export function verifyWord(challengeId: string, points: { x: number; y: number }
     if (dx * dx + dy * dy > WORD_TOL * WORD_TOL) return { ok: false, error: "点击位置不正确，请重试" };
   }
   const ticket = randomToken(24);
-  db.prepare("INSERT INTO tickets(token,expires_at) VALUES(?,?)").run(ticket, Date.now() + 5 * 60_000);
+  await must(getDb().from("tickets").insert({ token: ticket, expires_at: Date.now() + 5 * 60_000 }));
   return { ok: true, ticket };
 }
 

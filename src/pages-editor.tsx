@@ -47,22 +47,6 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLInputElement>(null);
-  const fileRef2 = useRef<HTMLInputElement>(null);
-
-  const insertFile = async (file: File) => {
-    if (!site.fileUpload.enabled) { setError("文件上传已关闭"); return; }
-    setUploading(true);
-    try {
-      const r = await api.upload("/api/upload", file);
-      const md = `\n[${file.name}](${r.path})\n`;
-      const ta = taRef.current;
-      if (ta) {
-        const s = ta.selectionStart || content.length, e = ta.selectionEnd || s;
-        setContent(content.slice(0, s) + md + content.slice(e));
-      } else setContent(content + md);
-    } catch (err) { setError((err as Error).message); }
-    finally { setUploading(false); }
-  };
 
   useEffect(() => {
     api.get<{ tags: { name: string }[] }>("/api/tags?mine=1").then((d) => setSuggestions(d.tags.map((t) => t.name))).catch(() => undefined);
@@ -71,12 +55,12 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
   const insertImage = async (file: File) => {
     const isVideo = file.type.startsWith("video/");
     if (isVideo && !site.videoUpload.enabled) { setError("视频上传已关闭"); return; }
-    if (isVideo && countVideos(content) >= 3) { setError("每篇独白最多 3 个视频，已达上限"); return; }
-    if (!isVideo && countImages(content) >= 9) { setError("每篇独白最多 9 张图片，已达上限"); return; }
+    if (isVideo && countVideos(content) >= 3) { setError("每篇笔记最多 3 个视频，已达上限"); return; }
+    if (!isVideo && countImages(content) >= 9) { setError("每篇笔记最多 9 张图片，已达上限"); return; }
     setUploading(true);
     try {
-      const r = await api.upload("/api/upload", file);
-      const md = `\n![${isVideo ? "视频" : "图片"}](${r.path})\n`;
+      const r = await api.uploadNoteMedia(file);
+      const md = `\n![${isVideo ? "视频" : "图片"}](${r.url})\n`;
       const ta = taRef.current;
       if (ta) {
         const s = ta.selectionStart;
@@ -290,7 +274,7 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
   return (
     <div className="editor">
       <div className="editor-head">
-        <h2>{note ? "编辑独白" : "发表独白"}</h2>
+        <h2>{note ? "编辑笔记" : "发表笔记"}</h2>
         <div className="row-gap">
           <button className="btn btn-ghost" onClick={onCancel}>取消</button>
           <button className="btn btn-primary" disabled={busy} onClick={() => void save()}>{busy ? "发布中…" : "发布"}</button>
@@ -319,15 +303,11 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
                 </span>
                 <button type="button" className="md-tool" title="标题" onClick={() => linePrefix("## ")}>H</button>
                 <button type="button" className="md-tool" title="链接" onClick={insertLink}>链接</button>
-                <button type="button" className="md-tool" title="插入图片（上传）" disabled={uploading}
-                  onClick={() => { if (countImages(content) >= 9) { setError("每篇独白最多 9 张图片，已达上限"); return; } fileRef.current?.click(); }}>{uploading ? "上传中…" : "图片"}</button>
+                <button type="button" className="md-tool" title="插入图片（上传，最大 10MB）" disabled={uploading}
+                  onClick={() => { if (countImages(content) >= 9) { setError("每篇笔记最多 9 张图片，已达上限"); return; } fileRef.current?.click(); }}>{uploading ? "上传中…" : "图片"}</button>
                 {site.videoUpload.enabled && (
-                  <button type="button" className="md-tool" title={`插入视频（上传，最大 ${site.videoUpload.maxMb}MB）`} disabled={uploading}
-                    onClick={() => { if (countVideos(content) >= 3) { setError("每篇独白最多 3 个视频，已达上限"); return; } videoRef.current?.click(); }}>{uploading ? "上传中…" : "视频"}</button>
-                )}
-                {site.fileUpload.enabled && (
-                  <button type="button" className="md-tool" title={`插入文件（上传，最大 ${site.fileUpload.maxMb}MB）`} disabled={uploading}
-                    onClick={() => fileRef2.current?.click()}>{uploading ? "上传中…" : "文件"}</button>
+                  <button type="button" className="md-tool" title="插入视频（上传，最大 50MB）" disabled={uploading}
+                    onClick={() => { if (countVideos(content) >= 3) { setError("每篇笔记最多 3 个视频，已达上限"); return; } videoRef.current?.click(); }}>{uploading ? "上传中…" : "视频"}</button>
                 )}
                 <button type="button" className="md-tool md-tool-mono" title="行内代码" onClick={() => wrapSel("`", "`", "代码")}>{"<>"}</button>
                 <button type="button" className="md-tool md-tool-mono" title="代码块" onClick={() => wrapSel("```\n", "\n```", "代码")}>{"{ }"}</button>
@@ -339,8 +319,6 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void insertImage(f); e.target.value = ""; }} />
                 <input ref={videoRef} type="file" accept="video/mp4,video/webm,video/quicktime" hidden
                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void insertImage(f); e.target.value = ""; }} />
-                <input ref={fileRef2} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.rar,.7z" hidden
-                  onChange={(e) => { const f = e.target.files?.[0]; if (f) void insertFile(f); e.target.value = ""; }} />
               </div>
               {colorOpen && (
                 <div className="color-pop" style={{ top: colorPos.top, left: colorPos.left }} role="menu" aria-label="字体颜色">
@@ -392,7 +370,7 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
           {expireOpt === "custom" && (
             <input type="date" value={expireCustom} onChange={(e) => setExpireCustom(e.target.value)} className="input" style={{ maxWidth: 180 }} />
           )}
-          {expiresAt && <p className="muted tiny">到期后自动删除该独白及附件（{new Date(expiresAt).toLocaleDateString()}）</p>}
+          {expiresAt && <p className="muted tiny">到期后自动删除该笔记（{new Date(expiresAt).toLocaleDateString()}）</p>}
         </div>
         {error && <p className="err-text">{error}</p>}
       </div>

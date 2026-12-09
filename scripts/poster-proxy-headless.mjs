@@ -113,7 +113,7 @@ async function main() {
   const reg = await alice.req("POST", "/api/auth/register", { username: "poster", email: "poster@example.com", code: lastCode(), password: "poster123", ticket: await alice.solve() });
   expect("注册成功（自动登录）", reg.status === 200, `status=${reg.status}`);
 
-  // 建一篇带 6 张外链图的公开独白
+  // 建一篇带 6 张外链图的公开笔记
   const imgs = [1, 2, 3, 4, 5, 6].map((i) => `![外链图${i}](https://img.test/i${i}.png)`).join("\n\n");
   const note = await alice.req("POST", "/api/notes", { title: "海报测试", content: `海报外链图测试\n\n${imgs}`, tags: [], visibility: "public" });
   expect("建帖成功", note.status === 200, `status=${note.status}`);

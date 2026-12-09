@@ -160,7 +160,7 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
           notes.map((n) => <NoteCard key={n.id} note={n} onOpen={onOpenNote} onComment={onComment} onTag={onTag} />)
         )}
         {settled && !loading && notes.length === 0 && !errMsg && (
-          <div className="empty">暂无笔记{user ? "，点击右上角「独白」发布第一篇" : ""}。</div>
+          <div className="empty">暂无笔记{user ? "，点击右上角「笔记」发布第一篇" : ""}。</div>
         )}
         {!loading && notes.length === 0 && errMsg && (
           <div className="empty">{errMsg}。<button className="text-btn" onClick={() => void load(false)}>重试</button></div>

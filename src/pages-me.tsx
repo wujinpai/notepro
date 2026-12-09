@@ -42,7 +42,7 @@ export function MePage({ user, site, refreshUser, onEditNote, onOpenNote }: {
         <div className="me-tabs">
           <button className={tab === "profile" ? "on" : ""} onClick={() => setTab("profile")}>个人资料</button>
           <button className={tab === "security" ? "on" : ""} onClick={() => setTab("security")}>账号安全</button>
-          <button className={tab === "notes" ? "on" : ""} onClick={() => setTab("notes")}>我的独白</button>
+          <button className={tab === "notes" ? "on" : ""} onClick={() => setTab("notes")}>我的笔记</button>
           <button className={tab === "accounts" ? "on" : ""} onClick={() => setTab("accounts")}>第三方账号</button>
           {user.role === "admin" && <button className={tab === "admin" ? "on" : ""} onClick={() => setTab("admin")}>管理后台</button>}
         </div>
@@ -258,7 +258,7 @@ function MyNotesTab({ site, onEditNote, onOpenNote }: { site: SiteInfo; onEditNo
   };
   return (
     <div className="panel">
-      <h3>我的独白</h3>
+      <h3>我的笔记</h3>
       <div className="seg">
         {[["all", "全部"], ["public", "公开"], ["private", "私密"], ["archived", "归档"]].map(([k, label]) => (
           <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{label}</button>

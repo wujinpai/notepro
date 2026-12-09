@@ -1,0 +1,15 @@
+{
+  "buildCommand": "npm run build",
+  "cloudFunctions": {
+    "maxDuration": 60
+  },
+  "name": "notepro",
+  "nodeVersion": "22.17.1",
+  "outputDirectory": "dist/public",
+  "rewrites": [
+    {
+      "destination": "/index.html",
+      "source": "/*"
+    }
+  ]
+}

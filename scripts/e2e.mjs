@@ -1,13 +1,13 @@
 // NotePro 真实 HTTP E2E：临时数据目录 + 日志取码 + 本地假 OAuth 提供商（GitHub/QQ 替身端点）
 import { spawn } from "node:child_process";
 import http from "node:http";
-import { rmSync, mkdirSync } from "node:fs";
 
 const PORT = 3101, FAKE = 3102;
 const BASE = `http://127.0.0.1:${PORT}`;
-const DATA = "/tmp/notepro-e2e-data";
-rmSync(DATA, { recursive: true, force: true });
-mkdirSync(DATA, { recursive: true });
+// 注意：e2e 需要真实 PG（MY_PG_URL / MY_PG_SECRET_KEY 走进程环境变量传入）；
+// 无 PG 凭据时服务端只能过 /api/health，大部分断言会失败（见文件末尾缺口说明）。
+// IMGBED_SERVICE_TOKEN 用 dummy 值：只够签发一次性 token 做格式断言，
+// /api/upload/complete 的画廊写操作失败也只记日志、不阻断返回。
 
 let passed = 0, failed = 0;
 const failures = [];
@@ -38,7 +38,7 @@ const server = spawn("node", ["dist/server/index.js"], {
   cwd: new URL("..", import.meta.url).pathname,
   env: {
     ...process.env, NODE_ENV: "production", PORT: String(PORT), SESSION_SECRET: "e2e-test-secret",
-    DATA_DIR: DATA, STORAGE_DIR: `${DATA}/storage`,
+    IMGBED_SERVICE_TOKEN: "e2e-dummy-service-token",
     OAUTH_GITHUB_BASE: `http://127.0.0.1:${FAKE}`, OAUTH_GITHUB_API_BASE: `http://127.0.0.1:${FAKE}`,
     OAUTH_QQ_BASE: `http://127.0.0.1:${FAKE}`,
   },
@@ -83,16 +83,22 @@ class Agent {
   del(p) { return this.req("DELETE", p); }
 }
 
-async function solveSlider(agent) {
-  const ch = await agent.get("/api/auth/slider");
-  const m = ch.json.bg.match(/M (\d+) (\d+) h 44/);
-  if (!m) throw new Error("无法从验证图解析缺口位置");
-  const v = await agent.post("/api/auth/slider/verify", { challengeId: ch.json.id, x: Number(m[1]) });
-  if (!v.json?.ticket) throw new Error("滑块校验未通过：" + (v.json?.error || v.status));
+async function solveWord(agent) {
+  const ch = await agent.get("/api/auth/word");
+  if (!ch.json?.id || !ch.json?.svg || !Array.isArray(ch.json?.targets)) throw new Error("点字验证接口异常：" + JSON.stringify(ch.json));
+  const pos = new Map();
+  for (const m of ch.json.svg.matchAll(/<text x="(\d+)" y="(\d+)"[^>]*>([^<])<\/text>/g)) pos.set(m[3], { x: Number(m[1]), y: Number(m[2]) });
+  const points = ch.json.targets.map((t) => {
+    const p = pos.get(t);
+    if (!p) throw new Error("目标字不在图中：" + t);
+    return p;
+  });
+  const v = await agent.post("/api/auth/word/verify", { challengeId: ch.json.id, points });
+  if (!v.json?.ticket) throw new Error("点字校验未通过：" + (v.json?.error || v.status));
   return v.json.ticket;
 }
 async function sendCodeAndGrab(agent, path, body, purposePath) {
-  const ticket = await solveSlider(agent);
+  const ticket = await solveWord(agent);
   const r = await agent.post(path, { ...body, ticket });
   await sleep(150);
   return { r, code: lastCode() };
@@ -117,37 +123,47 @@ async function main() {
   let r = await guest.get("/api/auth/oauth/qq/start");
   check("未配置的 QQ 登录入口友好报错", r.status === 400 && !!r.json?.error);
 
-  console.log("== 滑块：错位拒绝、票据一次性 ==");
-  const ch0 = await guest.get("/api/auth/slider");
-  const bad = await guest.post("/api/auth/slider/verify", { challengeId: ch0.json.id, x: 0 });
-  check("滑块错位被拒绝", bad.status === 400);
-  const t1 = await solveSlider(guest);
+  console.log("== 点字：错位拒绝、票据一次性 ==");
+  const ch0 = await guest.get("/api/auth/word");
+  const bad = await guest.post("/api/auth/word/verify", { challengeId: ch0.json.id, points: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }] });
+  check("点字错位被拒绝", bad.status === 400);
+  const t1 = await solveWord(guest);
   const reuse1 = await guest.post("/api/auth/send-code", { email: "reuse@example.com", purpose: "reset", ticket: t1 });
   const reuse2 = await guest.post("/api/auth/send-code", { email: "reuse@example.com", purpose: "reset", ticket: t1 });
-  check("滑块票据一次性（二次使用被拒）", reuse1.status === 200 && reuse2.status === 400);
+  check("点字票据一次性（二次使用被拒）", reuse1.status === 200 && reuse2.status === 400);
 
-  console.log("== 注册（邮箱验证码 + 滑块）→ 第一个用户是管理员 ==");
+  console.log("== 注册（邮箱验证码 + 点字）→ 第一个用户是管理员 ==");
   const reg = await sendCodeAndGrab(alice, "/api/auth/send-code", { email: "alice@example.com", purpose: "register" });
   check("注册发码成功且日志取到码", reg.r.status === 200 && /^\d{6}$/.test(reg.code));
-  const badCode = await alice.post("/api/auth/register", { username: "alice", email: "alice@example.com", code: "000000", password: "alice123", ticket: await solveSlider(alice) });
+  const badCode = await alice.post("/api/auth/register", { username: "alice", email: "alice@example.com", code: "000000", password: "alice123", ticket: await solveWord(alice) });
   check("错误验证码注册被拒", badCode.status === 400);
-  r = await alice.post("/api/auth/register", { username: "alice", email: "alice@example.com", code: reg.code, password: "alice123", ticket: await solveSlider(alice) });
+  r = await alice.post("/api/auth/register", { username: "alice", email: "alice@example.com", code: reg.code, password: "alice123", ticket: await solveWord(alice) });
   check("注册成功", r.status === 200, JSON.stringify(r.json));
   check("第一个注册用户是管理员", r.json?.user?.role === "admin");
-  const replay = await bob.post("/api/auth/register", { username: "alice2", email: "alice@example.com", code: reg.code, password: "alice123", ticket: await solveSlider(bob) });
+  const replay = await bob.post("/api/auth/register", { username: "alice2", email: "alice@example.com", code: reg.code, password: "alice123", ticket: await solveWord(bob) });
   check("验证码消费后重放/邮箱重复被拒", replay.status === 409 || replay.status === 400);
 
-  console.log("== 发帖、图片上传、广场/搜索/日历 ==");
+  console.log("== 发帖、直传图床、广场/搜索/日历 ==");
+  // 笔记媒体走浏览器直传图床：本站只换 token + 登记完成，不再经 /api/upload 落盘。
+  // IMG_URL 是登记用的假直链（画廊写操作失败只记日志，不阻断返回；文末删帖时会走
+  // 孤儿清理把可能产生的画廊记录删掉，避免污染生产图床）。
+  const IMG_URL = "https://share.jisu.cn/api/f/2026/12/09/e2e-test.png";
+  const IMG_PATH = "2026/12/09/e2e-test.png";
+  const tokGuest = await guest.post("/api/upload/token", {});
+  check("未登录换上传 token 被拒", tokGuest.status === 401);
+  const tok = await alice.post("/api/upload/token", {});
+  check("登录换一次性上传 token 成功", tok.status === 200 && String(tok.json?.token || "").startsWith("v1.")
+    && tok.json?.uploadUrl === "https://share.jisu.cn/api/upload" && tok.json?.expiresIn === 600, JSON.stringify(tok.json));
+  const badComplete = await alice.post("/api/upload/complete", { url: "https://example.com/x.png", path: "x.png", name: "x.png" });
+  check("非图床直链登记被拒", badComplete.status === 400);
+  const done = await alice.post("/api/upload/complete", { url: IMG_URL, path: IMG_PATH, thumbnailUrl: "", size: 1234, type: "image/png", isVideo: false, name: "e2e-test.png" });
+  check("上传完成登记成功（画廊写失败也不阻断）", done.status === 200 && done.json?.url === IMG_URL, JSON.stringify(done.json));
   const fd = new FormData();
   fd.append("file", new Blob([PNG], { type: "image/png" }), "pixel.png");
-  const up = await alice.post("/api/upload", fd);
-  check("图片上传成功", up.status === 200 && String(up.json?.path || "").startsWith("/uploads/images/"), JSON.stringify(up.json));
-  const badFd = new FormData();
-  badFd.append("file", new Blob(["<script>"], { type: "text/html" }), "x.html");
-  const badUp = await alice.post("/api/upload", badFd);
-  check("非图片上传被拒", badUp.status === 400);
+  const oldUp = await alice.post("/api/upload", fd);
+  check("旧 /api/upload 已下线", oldUp.status === 404);
   const note = await alice.post("/api/notes", {
-    title: "十月施工手记", content: `# 十月\n\n今天完成了管廊支架安装。\n\n![现场](${up.json.path})\n\n**进度** 正常。`,
+    title: "十月施工手记", content: `# 十月\n\n今天完成了管廊支架安装。\n\n![现场](${IMG_URL})\n\n**进度** 正常。`,
     tags: ["施工", "手记"], weather: "晴 24℃", location: "重庆", visibility: "public", pinned: true,
   });
   check("发帖成功", note.status === 200);
@@ -178,9 +194,12 @@ async function main() {
   afd.append("file", new Blob([PNG], { type: "image/png" }), "avatar.png");
   r = await alice.post("/api/me/avatar", afd);
   const me1 = (await alice.get("/api/auth/me")).json;
-  check("头像上传并生效", r.status === 200 && String(me1.user.avatar).startsWith("/uploads/images/"));
+  check("头像上传走 Blob（本地无 Blob 凭据时友好 503）",
+    (r.status === 200 && String(me1.user.avatar).startsWith("/api/blob/avatars/")) ||
+    (r.status === 503 && /Blob/.test(r.json?.error || "")),
+    `${r.status} ${JSON.stringify(r.json)}`);
   // 第二设备登录（旧密码）
-  await aliceB.post("/api/auth/login", { account: "alice", password: "alice123", ticket: await solveSlider(aliceB) });
+  await aliceB.post("/api/auth/login", { account: "alice", password: "alice123", ticket: await solveWord(aliceB) });
   check("第二设备可登录", (await aliceB.get("/api/auth/me")).status === 200);
   // 换绑邮箱：新邮箱验证码即可，无需当前密码
   const bindSend = await sendCodeAndGrab(alice, "/api/me/send-bind-code", { email: "alice2@example.com" });
@@ -197,7 +216,7 @@ async function main() {
   check("验证码改密成功", r.status === 200);
   check("改密后第二设备会话失效", (await aliceB.get("/api/auth/me")).status === 401);
   check("改密后当前会话仍可用", (await alice.get("/api/auth/me")).status === 200);
-  const oldLogin = await new Agent().post("/api/auth/login", { account: "alice", password: "alice123", ticket: await solveSlider(new Agent()) });
+  const oldLogin = await new Agent().post("/api/auth/login", { account: "alice", password: "alice123", ticket: await solveWord(new Agent()) });
   check("旧密码登录被拒", oldLogin.status === 401);
   // 我的笔记筛选
   const myNotes = (await alice.get("/api/me/notes?filter=private")).json;
@@ -208,17 +227,17 @@ async function main() {
   check("找回发码成功", resetSend.r.status === 200 && /^\d{6}$/.test(resetSend.code));
   const unknownSend = await sendCodeAndGrab(new Agent(), "/api/auth/send-code", { email: "ghost@example.com", purpose: "reset" });
   check("不存在邮箱找回也返回统一成功", unknownSend.r.status === 200);
-  r = await alice.post("/api/auth/reset-password", { email: "alice2@example.com", code: resetSend.code, password: "alice789", ticket: await solveSlider(alice) });
+  r = await alice.post("/api/auth/reset-password", { email: "alice2@example.com", code: resetSend.code, password: "alice789", ticket: await solveWord(alice) });
   check("验证码重置密码成功", r.status === 200);
   check("重置后全部旧会话失效", (await alice.get("/api/auth/me")).status === 401);
-  const wrongCodeReset = await new Agent().post("/api/auth/reset-password", { email: "alice2@example.com", code: resetSend.code, password: "alice789", ticket: await solveSlider(new Agent()) });
+  const wrongCodeReset = await new Agent().post("/api/auth/reset-password", { email: "alice2@example.com", code: resetSend.code, password: "alice789", ticket: await solveWord(new Agent()) });
   check("重置码重放被拒", wrongCodeReset.status === 400);
-  const relogin = await alice.post("/api/auth/login", { account: "alice2@example.com", password: "alice789", ticket: await solveSlider(alice) });
+  const relogin = await alice.post("/api/auth/login", { account: "alice2@example.com", password: "alice789", ticket: await solveWord(alice) });
   check("新密码可按邮箱登录", relogin.status === 200);
 
   console.log("== 第二用户、普通用户权限、禁用 ==");
   const reg2 = await sendCodeAndGrab(bob, "/api/auth/send-code", { email: "bob@example.com", purpose: "register" });
-  r = await bob.post("/api/auth/register", { username: "bob", email: "bob@example.com", code: reg2.code, password: "bob12345", ticket: await solveSlider(bob) });
+  r = await bob.post("/api/auth/register", { username: "bob", email: "bob@example.com", code: reg2.code, password: "bob12345", ticket: await solveWord(bob) });
   check("第二个用户注册成功且非管理员", r.status === 200 && r.json.user.role === "user");
   const bobId = r.json.user.id;
   const occupied = await bob.post("/api/me/bind-email", { email: "alice2@example.com", code: "123456" });
@@ -229,7 +248,7 @@ async function main() {
   r = await alice.patch(`/api/admin/users/${bobId}`, { status: "disabled" });
   check("管理员禁用用户成功", r.status === 200);
   check("禁用后其会话失效", (await bob.get("/api/auth/me")).status === 401);
-  const bobLogin = await new Agent().post("/api/auth/login", { account: "bob", password: "bob12345", ticket: await solveSlider(new Agent()) });
+  const bobLogin = await new Agent().post("/api/auth/login", { account: "bob", password: "bob12345", ticket: await solveWord(new Agent()) });
   check("禁用后不可登录", bobLogin.status === 403);
   feed = (await guest.get("/api/notes")).json;
   check("禁用后其公开帖从广场下架", !feed.notes.some((n) => n.id === bobNote.json.note.id));
@@ -249,7 +268,7 @@ async function main() {
   await alice.put("/api/admin/site", { name: "NotePro", subtitle: "", description: "", keywords: "", footer: "", registerOpen: true, oauthShowLogin: true, url: "" });
 
   console.log("== 分享链接：取链接→游客打开→重置失效→私密凭 token 可看 ==");
-  const picPath = up.json.path;
+  const picPath = IMG_URL;
   const sNote = await alice.post("/api/notes", {
     title: "分享测试帖", content: `正文一段\n\n![图](${picPath})`, tags: ["分享"], visibility: "public",
   });
@@ -281,7 +300,7 @@ async function main() {
 
   console.log("== 评论：发表/计数/关开关/三方删除权限 ==");
   const bobL = new Agent();
-  r = await bobL.post("/api/auth/login", { account: "bob", password: "bob12345", ticket: await solveSlider(new Agent()) });
+  r = await bobL.post("/api/auth/login", { account: "bob", password: "bob12345", ticket: await solveWord(new Agent()) });
   check("bob 重新登录成功", r.status === 200, `${r.status} ${JSON.stringify(r.json)}`);
   const guestPost = await new Agent().post(`/api/notes/${sId}/comments`, { content: "游客评论" });
   check("未登录发表评论 401", guestPost.status === 401);
@@ -414,7 +433,7 @@ async function main() {
   const arch = await alice.post("/api/notes", { title: "归档帖", content: "归档内容", tags: [], visibility: "public" });
   await alice.put(`/api/notes/${arch.json.note.id}`, { archived: true });
   const sm = await guest.get("/sitemap.xml");
-  check("sitemap 含公开独白", sm.text.includes(`/n/${pubId}`) && sm.text.includes("<lastmod>"), sm.text.slice(0, 120));
+  check("sitemap 含公开笔记", sm.text.includes(`/n/${pubId}`) && sm.text.includes("<lastmod>"), sm.text.slice(0, 120));
   check("sitemap 不含私密/归档", !sm.text.includes(`/n/${priv.json.note.id}`) && !sm.text.includes(`/n/${arch.json.note.id}`));
   const robots = await guest.get("/robots.txt");
   check("robots 指向 sitemap", robots.text.includes("Sitemap:") && robots.text.includes("/sitemap.xml"), robots.text);
@@ -433,29 +452,28 @@ async function main() {
   const ov2 = (await alice.get("/api/admin/overview")).json;
   check("概览总浏览/今日浏览可见", ov2.totalViews >= 4 && ov2.todayViews >= 4, `total=${ov2.totalViews} today=${ov2.todayViews}`);
 
-  console.log("== 数据备份：导出/一次性 token/恢复校验 ==");
+  console.log("== 数据备份：导出/一次性 token/恢复校验（JSON 口径）==");
+  // 删掉引用假图床直链的两篇帖子：孤儿清理会把 /api/upload/complete 产生的
+  // 画廊记录一并删掉，避免污染生产图床（若图床当时不可达，记录可能残留，见文末缺口）
+  await alice.del(`/api/notes/${noteId}`);
+  await alice.del(`/api/notes/${sId}`);
   const bk = await alice.post("/api/admin/backup/token", {});
   check("备份 token 下发", bk.status === 200 && !!bk.json?.token);
   const dl = await alice.get(`/api/admin/backup/download?token=${encodeURIComponent(bk.json.token)}`);
-  check("导出为 SQLite 文件", dl.status === 200 && dl.text.startsWith("SQLite format 3"));
+  let dlJson = null;
+  try { dlJson = JSON.parse(dl.text); } catch { /* 不是 JSON 则断言失败 */ }
+  check("导出为 JSON 备份", dl.status === 200 && !!dlJson && dlJson.version === 1 && !!dlJson.tables
+    && Array.isArray(dlJson.tables.users) && Array.isArray(dlJson.tables.notes) && Array.isArray(dlJson.tables.settings),
+    `${dl.status} ${dl.text.slice(0, 120)}`);
   check("token 一次性", (await alice.get(`/api/admin/backup/download?token=${encodeURIComponent(bk.json.token)}`)).status === 403);
   check("坏 token 拒绝", (await alice.get("/api/admin/backup/download?token=nope")).status === 403);
   const bkBadFd = new FormData();
-  bkBadFd.append("file", new Blob(["hello"]), "x.db");
-  check("非 SQLite 恢复被拒", (await alice.req("POST", "/api/admin/backup/restore", bkBadFd)).status === 400);
-  {
-    const { DatabaseSync } = await import("node:sqlite");
-    const { writeFileSync, rmSync } = await import("node:fs");
-    rmSync("/tmp/notepro-fake-backup.db", { force: true });
-    const tdb = new DatabaseSync("/tmp/notepro-fake-backup.db");
-    tdb.exec("CREATE TABLE foo(id INTEGER)");
-    tdb.close();
-    const buf = (await import("node:fs")).readFileSync("/tmp/notepro-fake-backup.db");
-    const fd2 = new FormData();
-    fd2.append("file", new Blob([buf]), "fake.db");
-    const rs = await alice.req("POST", "/api/admin/backup/restore", fd2);
-    check("缺表 SQLite 恢复被拒", rs.status === 400 && /缺少数据表|校验失败/.test(rs.json?.error || ""));
-  }
+  bkBadFd.append("file", new Blob(["hello"]), "x.json");
+  check("非 JSON 恢复被拒", (await alice.req("POST", "/api/admin/backup/restore", bkBadFd)).status === 400);
+  const bkMissingFd = new FormData();
+  bkMissingFd.append("file", new Blob([JSON.stringify({ version: 1, exportedAt: Date.now(), tables: { users: [] } })], { type: "application/json" }), "fake.json");
+  const rs = await alice.req("POST", "/api/admin/backup/restore", bkMissingFd);
+  check("缺表 JSON 恢复被拒", rs.status === 400 && /缺少数据表/.test(rs.json?.error || ""), `${rs.status} ${rs.json?.error || ""}`);
 
   console.log("== 主题强调色 ==");
   const siteCur = (await alice.get("/api/admin/site")).json;
@@ -483,3 +501,14 @@ main().catch((e) => {
   fake.close();
   process.exit(1);
 });
+
+// ---------- 已知缺口（2026-12-09 上传重构时记录）----------
+// 1. 本脚本需要真实 PG：MY_PG_URL / MY_PG_SECRET_KEY 必须经进程环境变量传入，
+//    无凭据时 /api/site 等返回 500，大部分断言失败——不是脚本 bug，是缺 PG。
+// 2. 头像/Logo 走 EdgeOne Blob：本地 node 无 Pages 凭据，/api/me/avatar 与
+//    /api/admin/logo 返回 503（断言里已放行）；Blob 读写只能在 Pages 部署后实测。
+// 3. /api/upload/complete 的画廊写操作调真实图床 share.jisu.cn：
+//    文末删帖会走孤儿清理删画廊记录，但图床当时不可达会残留一条假记录
+//   （id 随机、url 为 e2e-test.png 假直链），需手动到图床画廊删掉。
+// 4. 到期清理（POST /api/admin/expire）与过期笔记的孤儿清理未进本脚本；
+//    邀请码/私信/天气/地理/SSO 等旧断言未动，PG 恢复后需整轮跑一次再补。

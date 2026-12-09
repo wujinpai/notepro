@@ -87,21 +87,21 @@ function BackupPanel() {
   };
   const doRestore = async () => {
     if (!file) return;
-    if (!confirm("确定用该备份文件恢复数据库吗？恢复前当前数据库会自动备份到 data/backups（保留最近 5 份）。恢复后必须重启容器生效。")) return;
+    if (!confirm("确定用该备份文件恢复数据库吗？恢复按主键合并写入（同 id 覆盖、不同 id 保留），立即生效。建议先点「导出数据库备份」留一份当前备份。")) return;
     try {
       const r = (await api.upload("/api/admin/backup/restore", file)) as unknown as { message?: string };
-      setMsg(r.message || "备份已恢复，请重启容器生效");
+      setMsg(r.message || "备份已恢复，立即生效。");
       setFile(null);
     } catch (e) { setMsg((e as Error).message); }
   };
   return (
     <div className="panel">
       <h3>数据备份</h3>
-      <p className="muted tiny">备份为 SQLite 数据库文件（.db），存放在容器 data 卷。上传恢复会替换当前数据库：恢复前自动把当前库备份到 data/backups，上传后必须重启容器生效。</p>
+      <p className="muted tiny">备份为 JSON 文件（全表导出）。上传恢复按主键合并写入（同 id 覆盖、不同 id 保留），不是整库替换，立即生效，无需重启。恢复前请先导一份当前备份留底（恢复不再自动备份当前库）。</p>
       <div className="btn-row">
         <button className="btn btn-primary" onClick={() => void doExport()}>导出数据库备份</button>
         <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>上传备份恢复</button>
-        <input ref={fileRef} type="file" accept=".db" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) setFile(f); e.target.value = ""; }} />
+        <input ref={fileRef} type="file" accept=".json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) setFile(f); e.target.value = ""; }} />
       </div>
       {file && (
         <p className="row-gap" style={{ marginTop: 10 }}>
@@ -624,7 +624,7 @@ function InviteCodes() {
 
 // ---------- 上传设置 ----------
 function UploadSettings() {
-  const [f, setF] = useState({ videoEnabled: true, videoMaxMb: 10, fileEnabled: true, fileMaxMb: 10 });
+  const [f, setF] = useState({ videoEnabled: true, videoMaxMb: 50 });
   const [msg, setMsg] = useState("");
   useEffect(() => { api.get<typeof f>("/api/admin/upload").then(setF).catch(() => undefined); }, []);
   const save = async () => {
@@ -636,16 +636,11 @@ function UploadSettings() {
       <h3>上传设置</h3>
       <div className="form">
         <label className="check"><input type="checkbox" checked={f.videoEnabled} onChange={(e) => setF({ ...f, videoEnabled: e.target.checked })} /> 允许上传视频（MP4/WebM/MOV）</label>
-        <label>视频大小限制（MB）
-          <input type="number" min={1} max={100} value={f.videoMaxMb}
-            onChange={(e) => setF({ ...f, videoMaxMb: Math.max(1, Math.min(100, Number(e.target.value) || 10)) })} style={{ width: 100 }} />
+        <label>视频大小限制（MB，图床上限 50MB）
+          <input type="number" min={1} max={50} value={f.videoMaxMb}
+            onChange={(e) => setF({ ...f, videoMaxMb: Math.max(1, Math.min(50, Number(e.target.value) || 50)) })} style={{ width: 100 }} />
         </label>
-        <label className="check"><input type="checkbox" checked={f.fileEnabled} onChange={(e) => setF({ ...f, fileEnabled: e.target.checked })} /> 允许上传文件（PDF/Word/Excel/PPT/TXT/ZIP/RAR/7z）</label>
-        <label>文件大小限制（MB）
-          <input type="number" min={1} max={100} value={f.fileMaxMb}
-            onChange={(e) => setF({ ...f, fileMaxMb: Math.max(1, Math.min(100, Number(e.target.value) || 10)) })} style={{ width: 100 }} />
-        </label>
-        <p className="muted tiny">图片限制固定为 5MB；每篇独白最多 3 个视频。关闭某项上传后，编辑器不再显示对应按钮，已发布内容不受影响。</p>
+        <p className="muted tiny">图片最大 10MB，视频最大 50MB（图床上限）；每篇笔记最多 9 张图片、3 个视频。关闭视频上传后，编辑器不再显示视频按钮，已发布内容不受影响。</p>
       </div>
       {msg && <p className="ok-text">{msg}</p>}
       <div className="btn-row">

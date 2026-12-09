@@ -246,7 +246,7 @@ export async function renderPoster(
     ctx.fillStyle = MUTED;
     ctx.font = font(22);
     ctx.textAlign = "center";
-    ctx.fillText("扫码打开这篇独白", qx + qrSize / 2, qy + qrSize + 28 * S);
+    ctx.fillText("扫码打开这篇笔记", qx + qrSize / 2, qy + qrSize + 28 * S);
     ctx.textAlign = "left";
     cy += footH;
   }
