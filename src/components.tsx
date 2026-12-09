@@ -202,7 +202,7 @@ export function WeatherBadge({ text }: { text: string }) {
     k === "snow" ? <SnowIcon /> :
     k === "fog" ? <FogIcon /> :
     k === "storm" ? <StormIcon /> : <PartlyCloudyIcon />;
-  return <span className="env-wx" data-wx={k} title={text} aria-label={text} role="img">{icon}</span>;
+  return <span className="env-wx" data-wx={k} title={text}>{icon}{text}</span>;
 }
 
 // 位置徽标：扁平定位图标 + 文字
