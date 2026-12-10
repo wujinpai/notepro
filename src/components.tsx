@@ -813,13 +813,14 @@ export function NoteCard({ note, onOpen, onComment, onTag }: {
   const longBody = bodyHtml && (plainLen > 600 || lineCount > 10);
   return (
     <>
-    <article className="note-card" onClick={(e) => { if ((e.target as HTMLElement).closest("a,button")) return; onOpen(note); }}>
+    <article className={`note-card moment${note.allowComments ? "" : " no-open"}`} onClick={(e) => { if (!note.allowComments) return; if ((e.target as HTMLElement).closest("a,button")) return; onOpen(note); }}>
+      {note.author && (
+        <a href={`/user/${note.author.username}`} className="note-author-link moment-avatar" title={`查看 ${note.author.nickname} 的主页`}>
+          <Avatar url={note.author.avatar} name={note.author.nickname} size={40} />
+        </a>
+      )}
+      <div className="moment-main">
       <header>
-        {note.author && (
-          <a href={`/user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
-            <Avatar url={note.author.avatar} name={note.author.nickname} size={34} />
-          </a>
-        )}
         <div className="note-meta">
           <span className="note-meta-top">
             {note.author ? (
@@ -838,7 +839,7 @@ export function NoteCard({ note, onOpen, onComment, onTag }: {
               </span>
             )}
           </span>
-          <span className="muted tiny">@{note.author?.username} · {fmtTime(note.createdAt)}</span>
+          <span className="muted tiny">@{note.author?.username}</span>
         </div>
         {note.pinned && <span className="badge badge-pin">置顶</span>}
         {note.visibility === "private" && <span className="badge">私密</span>}
@@ -868,6 +869,7 @@ export function NoteCard({ note, onOpen, onComment, onTag }: {
         </div>
       )}
       <div className="note-card-foot">
+        <span className="foot-time">{fmtTime(note.createdAt)}</span>
         {(note.weather || note.location) && (
           <span className="foot-env">
             {note.weather && <WeatherBadge text={note.weather} />}
@@ -884,6 +886,7 @@ export function NoteCard({ note, onOpen, onComment, onTag }: {
           <button type="button" className="act-btn share-act" aria-label="分享" title="分享"
             onClick={(e) => { e.stopPropagation(); setShareOpen(true); }}><PlaneIcon /></button>
         </span>
+      </div>
       </div>
     </article>
     {lb && <Lightbox images={lb.images} index={lb.index} onClose={() => setLb(null)} />}
