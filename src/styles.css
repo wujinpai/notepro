@@ -453,7 +453,7 @@ label.check input { width: auto; }
 .editor-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 12px; }
 .editor-pane { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-card); background: var(--card); box-shadow: var(--shadow-card); min-width: 0; overflow: hidden; }
 .editor-tools { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
-.editor-pane textarea { flex: 1; border: none; min-height: 320px; font-family: "Roboto Mono", Consolas, "Microsoft YaHei", monospace; font-size: 14px; border-radius: 0; background: var(--card); }
+.editor-pane textarea { flex: 1; border: none; min-height: 320px; font-family: "Google Sans", Roboto, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; line-height: 1.6; border-radius: 0; background: var(--card); }
 .editor-pane textarea:focus { outline: none; }
 .seg-sm button { padding: 4px 12px; font-size: 13px; }
 .md-toolbar { display: flex; flex-wrap: nowrap; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--card); overflow-x: auto; scrollbar-width: thin; }
