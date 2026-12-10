@@ -1375,9 +1375,11 @@ app.post("/api/admin/geo/test", requireAdmin, ah(async (req, res) => {
   ok(res, { ok: true, ...g, desc: w.desc, temp: w.temp });
 }));
 
-// 图片代理：登录态 + SSRF 防护，供分享海报加载外链图（同源回源，无 CORS 问题）。
+// 图片代理：SSRF 防护 + 限流，供分享海报加载外链图（同源回源，无 CORS 问题）。
+// 不要求登录：分享链接是给任何人看的，未登录访客打开分享、海报里也要能出图；
+// 图本身就是公开的（图床直链无需登录即可访问），SSRF 防护与限流仍在，不会变成内网跳板。
 // SSRF：只允许 http/https、默认端口，DNS 解析后逐 IP 拦截私网/回环/链路本地；重定向逐跳重验。
-app.get("/api/proxy-image", requireAuth, rateLimit(60, 60_000, "proxyimg"), async (req, res) => {
+app.get("/api/proxy-image", rateLimit(60, 60_000, "proxyimg"), async (req, res) => {
   const raw = String(req.query.url || "");
   if (!raw) return fail(res, 400, "缺少 url 参数");
   const ctrl = new AbortController();

@@ -1,4 +1,5 @@
-// 服务端图片代理：登录态 + SSRF 防护，供分享海报加载外链图（同源回源，无 CORS 问题）。
+// 服务端图片代理：SSRF 防护，供分享海报加载外链图（同源回源，无 CORS 问题）。
+// 不要求登录（分享是给任何人看的）；SSRF 防护、限流、大小与超时仍在。
 // 纯校验/抓取逻辑抽成可单测的导出函数；路由只做鉴权与参数搬运。
 import { lookup as dnsLookup } from "node:dns/promises";
 import net from "node:net";
