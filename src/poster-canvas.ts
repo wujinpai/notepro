@@ -106,7 +106,7 @@ export async function renderPoster(
 ): Promise<string> {
   // ---- 先排版，计算总高度 ----
   const meas = document.createElement("canvas").getContext("2d")!;
-  const font = (px: number, weight = 400) => `${weight} ${px * S}px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+  const font = (px: number, weight = 400) => `${weight} ${px * S}px "Google Sans", Roboto, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
 
   const nickname = note.author?.nickname || "用户";
   const sub = `@${note.author?.username || ""} · ${fmtTime(note.createdAt)}`;
