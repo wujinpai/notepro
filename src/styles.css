@@ -262,7 +262,7 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .note-card.moment .moment-main { flex: 1; min-width: 0; }
 .note-card.moment .note-meta-top > a.note-author-link { color: var(--accent); }
 /* 底部时间放天气前面，灰字 */
-.foot-time { color: var(--muted); font-size: 13px; flex: none; }
+.foot-time { color: var(--muted); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-card header { display: flex; align-items: center; gap: 10px; }
 .note-meta { display: flex; flex-direction: column; min-width: 0; margin-right: auto; }
 .note-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -324,8 +324,8 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .note-detail { max-width: 760px; margin: 0 auto; min-width: 0; }
 .note-detail h1 { font-size: 26px; margin: 12px 0 8px; overflow-wrap: anywhere; }
 .note-meta-line { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; margin-bottom: 16px; }
-.note-card-foot { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
-.foot-env { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 13px; min-width: 0; }
+.note-card-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: nowrap; }
+.foot-env { display: inline-flex; align-items: center; gap: 8px; flex: none; flex-wrap: nowrap; white-space: nowrap; color: var(--muted); font-size: 13px; }
 .note-card-foot .foot-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
 /* 通用底部分栏：左信息右操作（详情页、我的笔记） */
 .foot-split { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

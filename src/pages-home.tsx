@@ -215,6 +215,21 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
             ))}
           </div>
         </div>
+        {(site.navLinks ?? []).length > 0 && (
+          <div className="side-card">
+            <h4>导航</h4>
+            <div className="nav-links-grid">
+              {(site.navLinks ?? []).map((l, i) => {
+                const external = /^https?:\/\//i.test(l.url);
+                return external ? (
+                  <a key={i} className="nav-link" href={l.url} target="_blank" rel="noopener noreferrer">{l.name}</a>
+                ) : (
+                  <a key={i} className="nav-link" href={l.url}>{l.name}</a>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </aside>
       <button type="button" className={`back-top${showTop ? " show" : ""}`} aria-label="回到顶部"
         onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>
