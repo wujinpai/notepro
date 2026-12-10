@@ -432,6 +432,20 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
   };
 
   const submit = () => {
+    // 先校验必填项：没填完直接提示，不弹滑块验证
+    if (mode === "login") {
+      if (!account.trim() || !password) { setError("请输入账号或密码"); return; }
+    } else if (mode === "register") {
+      if (!username.trim()) { setError("请输入用户名"); return; }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError("请填写正确的邮箱"); return; }
+      if (site.inviteOnly && !inviteCode.trim()) { setError("请输入邀请码"); return; }
+      if (!code.trim()) { setError("请输入邮箱验证码"); return; }
+      if (password.length < 6) { setError("密码至少 6 位"); return; }
+    } else {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError("请填写正确的邮箱"); return; }
+      if (!code.trim()) { setError("请输入邮箱验证码"); return; }
+      if (password.length < 6) { setError("密码至少 6 位"); return; }
+    }
     withTicket((t) => {
       if (mode === "login") {
         void wrap(async () => {

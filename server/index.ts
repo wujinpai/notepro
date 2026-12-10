@@ -218,6 +218,7 @@ app.post("/api/auth/login", rateLimit(30, 60_000, "login"), ah(async (req, res) 
   if (!(await needTicket(req, res))) return;
   const account = String(req.body?.account || "").trim();
   const password = String(req.body?.password || "");
+  if (!account || !password) return fail(res, 400, "请输入账号或密码");
   const user = account.includes("@") ? await getUserByEmail(account.toLowerCase()) : await getUserByUsername(account);
   if (!user || !verifyPassword(password, user.password_hash)) return fail(res, 401, "账号或密码不正确");
   if (user.status !== "active") return fail(res, 403, "账号已被禁用，请联系管理员");
@@ -232,6 +233,8 @@ app.post("/api/auth/reset-password", rateLimit(20, 60_000, "reset"), ah(async (r
   const email = String(req.body?.email || "").trim().toLowerCase();
   const code = String(req.body?.code || "").trim();
   const password = String(req.body?.password || "");
+  if (!EMAIL_RE.test(email)) return fail(res, 400, "邮箱格式不正确");
+  if (!code) return fail(res, 400, "请输入邮箱验证码");
   if (password.length < 6) return fail(res, 400, "密码至少 6 位");
   const user = await getUserByEmail(email);
   // 与发码口径一致：统一报错，不泄漏账号存在性
