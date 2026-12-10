@@ -328,7 +328,7 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
           <span className="opt-label">标签</span>
           <TagInput value={tags} onChange={setTags} suggestions={suggestions} />
         </div>
-        <div className="opt-grid">
+        <div className="opt-grid opt-grid-geo">
           <label className="opt">天气（可选）<input value={weather} placeholder="如 晴 26℃" onChange={(e) => setWeather(e.target.value)} /></label>
           <label className="opt">位置（可选）<input value={location} placeholder="如 重庆" onChange={(e) => setLocation(e.target.value)} /></label>
         </div>
