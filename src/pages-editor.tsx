@@ -42,6 +42,9 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
   const [uploading, setUploading] = useState(false);
   const [geoBusy, setGeoBusy] = useState(false);
   const [geoMsg, setGeoMsg] = useState("");
+  const [geoAuto, setGeoAuto] = useState<boolean>(() => {
+    try { return localStorage.getItem("np-geo-auto") !== "0"; } catch { return true; }
+  });
   const [pane, setPane] = useState<"edit" | "preview">("edit");
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -237,6 +240,14 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
     );
   };
 
+  // 进发帖页默认自动获取（开关开着、且天气与位置都还是空时才跑；编辑已有笔记不重复跑）
+  useEffect(() => {
+    if (!geoAuto) return;
+    if (weather || location) return;
+    autoFillGeo();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const save = async () => {
     setBusy(true); setError("");
     try {
@@ -322,7 +333,13 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
           <label className="opt">位置（可选）<input value={location} placeholder="如 重庆" onChange={(e) => setLocation(e.target.value)} /></label>
         </div>
         <div className="opt-geo-row">
-          <button type="button" className="text-btn" disabled={geoBusy} onClick={autoFillGeo} aria-label="自动获取天气与位置">
+          <label className="check"><input type="checkbox" checked={geoAuto} onChange={(e) => {
+            const on = e.target.checked;
+            setGeoAuto(on);
+            try { localStorage.setItem("np-geo-auto", on ? "1" : "0"); } catch { /* ignore */ }
+            if (on && !weather && !location && !geoBusy) autoFillGeo();
+          }} /> 自动获取天气和位置</label>
+          <button type="button" className="text-btn" disabled={geoBusy} onClick={autoFillGeo} aria-label="重新获取天气与位置">
             {geoBusy ? "定位获取中…" : <><PinIcon /> 自动获取</>}
           </button>
           {geoMsg && <span className="muted tiny" role="status">{geoMsg}</span>}
