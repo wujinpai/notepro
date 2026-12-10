@@ -2,6 +2,7 @@
 :root {
   --footer-h: 52px;
   --accent: #1a73e8; --accent-dark: #1765cc; --accent-soft: #e8f0fe; --on-accent: #ffffff; --red: #d93025; --green: #188038;
+  --nick: #4a90d9;
   --bg: #ffffff; --card: #ffffff; --surface: #f5f5f5; --surface2: #eeeeee;
   --text: #202124; --muted: #5f6368; --border: #e0e0e0;
   --code-bg: #f5f5f5;
@@ -12,6 +13,7 @@
 }
 [data-theme="dark"] {
   --accent: #8ab4f8; --accent-dark: #aecbfa; --accent-soft: #31405c; --on-accent: #202124; --red: #f28b82; --green: #81c995;
+  --nick: #8ab4f8;
   --bg: #201d19; --card: #2b2823; --surface: #332f29; --surface2: #3d382f;
   --text: #ece7db; --muted: #a79d8b; --border: #47423a;
   --code-bg: #332f29;
@@ -260,7 +262,7 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .note-card.moment { display: flex; gap: 10px; }
 .note-card.moment > a.note-author-link { display: inline-flex; flex: none; align-self: flex-start; }
 .note-card.moment .moment-main { flex: 1; min-width: 0; }
-.note-card.moment .note-meta-top > a.note-author-link { color: var(--accent); }
+.note-card.moment .note-meta-top > a.note-author-link { color: var(--nick); }
 /* 底部时间放天气前面，灰字 */
 .foot-time { color: var(--muted); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-card header { display: flex; align-items: center; gap: 10px; }
