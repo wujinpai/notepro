@@ -74,7 +74,7 @@ export function bootSite(): SiteInfo | null {
 export function cacheSite(s: SiteInfo): void {
   try { localStorage.setItem("np-site", JSON.stringify(s)); } catch { /* 存储不可用则忽略 */ }
 }
-export const DEFAULT_ICON = "/favicon-32.png?v=2";
+export const DEFAULT_ICON = "/favicon-32.png?v=3";
 export function syncFavicon(href: string): void {
   for (const rel of ["icon", "apple-touch-icon"]) {
     const link = document.querySelector(`link[rel="${rel}"]`);

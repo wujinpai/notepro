@@ -178,7 +178,7 @@ export default function App() {
       setSite(d);
       cacheSite(d);
       if (d.accent) applyAccent(d.accent);
-      syncFavicon(d.logo || DEFAULT_ICON);
+      syncFavicon(DEFAULT_ICON);
       document.title = d.subtitle ? `${d.name} - ${d.subtitle}` : d.name;
       const meta = document.querySelector('meta[name="description"]');
       if (meta && d.description) meta.setAttribute("content", d.description);

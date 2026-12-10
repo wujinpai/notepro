@@ -98,9 +98,9 @@ async function sitePayload() {
 }
 app.get("/api/site", ah(async (_req, res) => ok(res, await sitePayload())));
 
-// 标签页图标：站长已在后台上传 Logo 时用 Logo，未设置时退回随包默认图标（?v=2  bust 旧缓存）
-const DEFAULT_ICON = "/favicon-32.png?v=2";
-const effectiveIcon = async (): Promise<string> => (await getSetting("site_logo", "")) || DEFAULT_ICON;
+// 标签页图标：独立的包内文件，不跟站点 Logo 走（Logo 由站长在后台自己传，
+// 只改顶栏品牌图；图标换文件后改 ?v= 后缀 bust 旧缓存）。
+const DEFAULT_ICON = "/favicon-32.png?v=3";
 
 // ---------- 滑块 ----------
 app.get("/api/auth/slider", rateLimit(60, 60_000, "slider"), ah(async (_req, res) => {
@@ -1502,10 +1502,10 @@ app.post("/api/admin/backup/restore", requireAdmin, backupUpload.single("file"),
 }));
 
 // ---------- 前端静态与 SPA 回退 ----------
-// 部分浏览器会兜底请求 /favicon.ico，统一跳到当前生效图标
+// 部分浏览器会兜底请求 /favicon.ico，统一跳到标签页图标
 app.get("/favicon.ico", ah(async (_req, res) => {
   res.set("Cache-Control", "no-cache");
-  res.redirect(302, await effectiveIcon());
+  res.redirect(302, DEFAULT_ICON);
 }));
 
 const PUBLIC_DIR = join(process.cwd(), "dist", "public");
@@ -1546,7 +1546,7 @@ if (existsSync(PUBLIC_DIR)) {
   const renderIndex = async (): Promise<string> => {
     if (indexCache === null) indexCache = readFileSync(join(PUBLIC_DIR, "index.html"), "utf8");
     const s = await sitePayload();
-    const icon = escHtml(s.logo || DEFAULT_ICON);
+    const icon = escHtml(DEFAULT_ICON);
     const title = escHtml(s.subtitle ? `${s.name} - ${s.subtitle}` : s.name);
     const boot = JSON.stringify(s).replace(/</g, "\\u003c");
     return indexCache
