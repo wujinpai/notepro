@@ -337,7 +337,13 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
             const on = e.target.checked;
             setGeoAuto(on);
             try { localStorage.setItem("np-geo-auto", on ? "1" : "0"); } catch { /* ignore */ }
-            if (on && !weather && !location && !geoBusy) autoFillGeo();
+            if (on) {
+              if (!weather && !location && !geoBusy) autoFillGeo();
+            } else {
+              // 关掉自动获取：把已填的天气和位置一起清空，不带进这篇笔记
+              setWeather("");
+              setLocation("");
+            }
           }} /> 自动获取天气和位置</label>
           <button type="button" className="text-btn" disabled={geoBusy} onClick={autoFillGeo} aria-label="重新获取天气与位置">
             {geoBusy ? "定位获取中…" : <><PinIcon /> 自动获取</>}
