@@ -64,7 +64,7 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
                       <span className="head-tags">{note.tags.map((t) => <span key={t} className="chip">#{t}</span>)}</span>
                     )}
                   </span>
-                  <span className="muted tiny">@{note.author?.username} · {fmtTime(note.createdAt)}</span>
+                  <span className="muted tiny">{fmtTime(note.createdAt)}</span>
                 </div>
                 {note.pinned && <span className="badge badge-pin">置顶</span>}
                 {note.tags.length === 1 && <span className="chip head-tag-right">#{note.tags[0]}</span>}

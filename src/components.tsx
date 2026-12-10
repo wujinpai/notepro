@@ -853,7 +853,6 @@ export function NoteCard({ note, onComment, onTag }: {
               </span>
             )}
           </span>
-          <span className="muted tiny">@{note.author?.username}</span>
         </div>
         {note.pinned && <span className="badge badge-pin">置顶</span>}
         {note.visibility === "private" && <span className="badge">私密</span>}
