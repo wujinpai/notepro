@@ -70,12 +70,32 @@ async function siteOrigin(req: Request): Promise<string> {
   const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "http";
   return `${proto}://${req.headers.host}`;
 }
+// 导航链接：settings.nav_links 存 JSON 数组 [{name, url}]，抽屉里每行 3 个；非法项直接丢弃
+type NavLink = { name: string; url: string };
+function sanitizeNavLinks(input: unknown): NavLink[] {
+  if (!Array.isArray(input)) return [];
+  const out: NavLink[] = [];
+  for (const it of input) {
+    if (out.length >= 30) break;
+    if (!it || typeof it !== "object") continue;
+    const name = String((it as Record<string, unknown>).name ?? "").trim().slice(0, 20);
+    const url = String((it as Record<string, unknown>).url ?? "").trim().slice(0, 500);
+    if (!name || !url) continue;
+    if (!url.startsWith("/") && !/^https?:\/\//i.test(url)) continue;
+    out.push({ name, url });
+  }
+  return out;
+}
+function parseNavLinks(raw: string | undefined): NavLink[] {
+  if (!raw) return [];
+  try { return sanitizeNavLinks(JSON.parse(raw)); } catch { return []; }
+}
 async function sitePayload() {
   // 一次取回全部用到的设置（一次 HTTP 往返），而不是每个 key 查一次
   const s = await getSettings([
     "site_name", "site_subtitle", "site_description", "site_keywords", "site_footer",
     "site_icp", "site_logo", "site_accent", "site_register_open", "site_invite_only",
-    "oauth_show_login", "upload_video_enabled", "upload_video_max_mb",
+    "oauth_show_login", "upload_video_enabled", "upload_video_max_mb", "nav_links",
     "oauth_github_enabled", "oauth_github_id", "oauth_github_secret_enc",
     "oauth_qq_enabled", "oauth_qq_id", "oauth_qq_secret_enc",
   ]);
@@ -94,6 +114,7 @@ async function sitePayload() {
     inviteOnly: (s.get("site_invite_only") ?? "0") === "1",
     videoUpload: { enabled: videoEnabledFrom(s), maxMb: videoMaxMbFrom(s) },
     oauthProviders: oauth,
+    navLinks: parseNavLinks(s.get("nav_links")),
   };
 }
 app.get("/api/site", ah(async (_req, res) => ok(res, await sitePayload())));
@@ -1035,7 +1056,7 @@ app.post("/api/admin/expire", requireAdmin, ah(async (_req, res) => {
 }));
 
 app.get("/api/admin/site", requireAdmin, ah(async (_req, res) => {
-  const s = await getSettings(["site_name", "site_subtitle", "site_description", "site_keywords", "site_footer", "site_icp", "site_logo", "site_url", "site_accent", "site_register_open", "site_invite_only", "oauth_show_login"]);
+  const s = await getSettings(["site_name", "site_subtitle", "site_description", "site_keywords", "site_footer", "site_icp", "site_logo", "site_url", "site_accent", "site_register_open", "site_invite_only", "oauth_show_login", "nav_links"]);
   ok(res, {
     name: s.get("site_name") ?? "己素", subtitle: s.get("site_subtitle") ?? "Jisu",
     description: s.get("site_description") ?? "", keywords: s.get("site_keywords") ?? "",
@@ -1045,6 +1066,7 @@ app.get("/api/admin/site", requireAdmin, ah(async (_req, res) => {
     registerOpen: (s.get("site_register_open") ?? "1") === "1",
     inviteOnly: (s.get("site_invite_only") ?? "0") === "1",
     oauthShowLogin: (s.get("oauth_show_login") ?? "1") === "1",
+    navLinks: parseNavLinks(s.get("nav_links")),
   });
 }));
 app.put("/api/admin/site", requireAdmin, ah(async (req, res) => {
@@ -1062,6 +1084,7 @@ app.put("/api/admin/site", requireAdmin, ah(async (req, res) => {
   await setSetting("site_register_open", b.registerOpen === false ? "0" : "1");
   if (b.inviteOnly !== undefined) await setSetting("site_invite_only", b.inviteOnly ? "1" : "0");
   await setSetting("oauth_show_login", b.oauthShowLogin === false ? "0" : "1");
+  if (b.navLinks !== undefined) await setSetting("nav_links", JSON.stringify(sanitizeNavLinks(b.navLinks)));
   ok(res);
 }));
 

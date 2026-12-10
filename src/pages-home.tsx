@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtTime, type CommentInfo, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
-import { Avatar, Lightbox, LocationBadge, MoonIcon, NoteCard, PlaneIcon, SearchIcon, ShareDialog, SunIcon, WeatherBadge, imageHit } from "./components";
+import { Avatar, Lightbox, LocationBadge, NoteCard, PlaneIcon, SearchIcon, ShareDialog, WeatherBadge, imageHit } from "./components";
 import { renderMarkdown, renderMarkdownTextOnly } from "./md";
 
 export function Calendar({ month, days, selected, onMonth, onSelect }: {
@@ -227,13 +227,13 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
 }
 
 // 移动端抽屉（App 层渲染，任何主页面可用；仅 ≤860px 渲染样式，桌面 display:none）：
-// 站点卡 + 搜索 + 直展日历 + 标签 + 外观 + 底部登录状态。在非首页点日期/标签/搜索会由
+// 站点卡 + 搜索 + 直展日历 + 标签 + 导航链接 + 底部登录状态。在非首页点日期/标签/搜索会由
 // App 的回调设置过滤并带回首页；已在首页则原地过滤。打开时可靠锁住背景滚动，Esc 关闭。
-export function SiteDrawer({ open, onClose, site, user, theme, onToggleTheme, onLogout, onOpenAuth, onHome,
+export function SiteDrawer({ open, onClose, site, user, onLogout, onOpenAuth, onHome,
   q, onSearch, onSearchCommit, tags, tag, onPickTag, month, days, date, onMonth, onPickDate }: {
   open: boolean; onClose: () => void;
   site: SiteInfo; user: UserInfo | null;
-  theme: "light" | "dark"; onToggleTheme: () => void; onLogout: () => void;
+  onLogout: () => void;
   onOpenAuth: () => void; onHome: () => void;
   q: string; onSearch: (v: string) => void; onSearchCommit: () => void;
   tags: { name: string; count: number }[]; tag: string; onPickTag: (t: string) => void;
@@ -323,13 +323,21 @@ export function SiteDrawer({ open, onClose, site, user, theme, onToggleTheme, on
             ))}
           </div>
         </div>
-        <div className="drawer-sec">
-          <button type="button" className="drawer-nav-item" onClick={onToggleTheme}>
-            {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-            <span>外观</span>
-            <span className="muted tiny drawer-nav-right">{theme === "dark" ? "夜晚" : "白天"}</span>
-          </button>
-        </div>
+        {(site.navLinks ?? []).length > 0 && (
+          <div className="drawer-sec">
+            <h5>导航</h5>
+            <div className="nav-links-grid">
+              {(site.navLinks ?? []).map((l, i) => {
+                const external = /^https?:\/\//i.test(l.url);
+                return external ? (
+                  <a key={i} className="nav-link" href={l.url} target="_blank" rel="noopener noreferrer" onClick={onClose}>{l.name}</a>
+                ) : (
+                  <a key={i} className="nav-link" href={l.url} onClick={onClose}>{l.name}</a>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="drawer-foot">
           {user ? (
             <div className="drawer-user-row">

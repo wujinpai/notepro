@@ -200,7 +200,7 @@ function NotesAdmin() {
 const ACCENT_PRESETS = ["#1a73e8", "#d6336c", "#e03131", "#e8590c", "#f08c00", "#2f9e44", "#1098ad", "#7048e8"];
 
 function SiteSettings() {
-  const [f, setF] = useState({ name: "", subtitle: "", description: "", keywords: "", footer: "", icp: "", logo: "", url: "", accent: "", registerOpen: true, oauthShowLogin: true });
+  const [f, setF] = useState({ name: "", subtitle: "", description: "", keywords: "", footer: "", icp: "", logo: "", url: "", accent: "", registerOpen: true, oauthShowLogin: true, navLinks: [] as { name: string; url: string }[] });
   const [msg, setMsg] = useState("");
   useEffect(() => { api.get<typeof f>("/api/admin/site").then(setF).catch(() => undefined); }, []);
   const save = async () => {
@@ -239,6 +239,22 @@ function SiteSettings() {
           <span className="row-gap">
             {f.logo && <img src={f.logo} alt="logo" className="logo-preview" />}
             <label className="btn btn-ghost btn-sm">上传 Logo<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={(e) => { const file = e.target.files?.[0]; if (file) void logo(file); }} /></label>
+          </span>
+        </label>
+        <label>导航链接（显示在手机抽屉标签下方，每行 3 个；站内填 / 开头的路径，站外填完整网址）
+          <span className="stack" style={{ gap: 8 }}>
+            {(f.navLinks ?? []).map((l, i) => (
+              <span key={i} className="row-gap" style={{ flexWrap: "wrap" }}>
+                <input value={l.name} placeholder="名称，如 诗笺" aria-label="链接名称" style={{ flex: "1 1 90px", minWidth: 0 }}
+                  onChange={(e) => setF({ ...f, navLinks: (f.navLinks ?? []).map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
+                <input value={l.url} placeholder="链接，如 https://shijian.jisu.cn 或 /me" aria-label="链接地址" style={{ flex: "2 1 180px", minWidth: 0 }}
+                  onChange={(e) => setF({ ...f, navLinks: (f.navLinks ?? []).map((x, j) => (j === i ? { ...x, url: e.target.value } : x)) })} />
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setF({ ...f, navLinks: (f.navLinks ?? []).filter((_, j) => j !== i) })}>删除</button>
+              </span>
+            ))}
+            <span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setF({ ...f, navLinks: [...(f.navLinks ?? []), { name: "", url: "" }] })}>+ 添加链接</button>
+            </span>
           </span>
         </label>
       </div>

@@ -227,6 +227,9 @@ a.note-author-link:hover { color: var(--accent); }
 .drawer-site .brand-name { font-size: 17px; }
 .drawer-sec { padding: 14px 16px; border-bottom: 1px solid var(--border); }
 .drawer-sec h5 { font-size: 13px; color: var(--muted); font-weight: 600; margin-bottom: 10px; }
+/* 抽屉导航链接：每行 3 个，站内无刷新、站外新标签 */
+.nav-links-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.nav-link { display: block; padding: 8px 4px; text-align: center; font-size: 13px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-ctl); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-foot { margin-top: auto; padding: 14px 16px; border-top: 1px solid var(--border); }
 .drawer-foot .btn-block { margin-top: 0; }
 .drawer-search { display: flex; align-items: center; gap: 8px; }
@@ -599,8 +602,8 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
   .container { padding: 14px 10px calc(var(--footer-h) + env(safe-area-inset-bottom) + 20px); }
   .user-chip span { display: none; }
   .icon-btn.menu-btn { display: inline-flex; }
-  /* 移动端顶栏精简：搜索/主题/笔记/头像/游客登录注册全部收进抽屉，右侧只留登录后的笔 */
-  .search-btn, .theme-btn, .compose-btn, .guest-btn, .user-menu-wrap { display: none !important; }
+  /* 移动端顶栏精简：搜索/笔记/头像/游客登录注册收进抽屉；日夜间按钮留在顶栏（未登录最右、登录后在私信图标左面），右侧只留登录后的笔 */
+  .search-btn, .compose-btn, .guest-btn, .user-menu-wrap { display: none !important; }
   /* 手机端：日历/标签由抽屉承载，信息流下方不再堆侧栏卡 */
   .home-layout .side { display: none; }
   .drawer-root { display: block; position: fixed; inset: 0; height: 100vh; height: 100dvh; z-index: 90; pointer-events: none; }
