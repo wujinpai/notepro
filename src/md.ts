@@ -110,8 +110,23 @@ export function renderMarkdown(src: string): string {
     }
     if (!line.trim()) { closeList(); i++; continue; }
     closeList(); flushImgs();
-    out.push(`<p>${inline(line)}</p>`);
-    i++;
+    // 连续的非空行并进同一段落、行间用 <br/>：单换行是行内换行，不是分段；
+    // 只有空行才分段。块级语法（标题/围栏/分割线/引用/列表/单图）会截断段落。
+    const buf: string[] = [];
+    while (i < lines.length) {
+      const l = lines[i];
+      if (!l.trim()) break;
+      if (/^```/.test(l)) break;
+      if (/^(#{1,6})\s+/.test(l)) break;
+      if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) break;
+      if (/^&gt;/.test(l)) break;
+      if (/^\s*[-*]\s+/.test(l) || /^\s*\d+[.)]\s+/.test(l)) break;
+      const im = l.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+      if (im && safeUrl(cloudDirect(im[2]))) break;
+      buf.push(inline(l));
+      i++;
+    }
+    out.push(`<p>${buf.join("<br/>")}</p>`);
   }
   closeList(); flushImgs();
   return out.join("\n");
