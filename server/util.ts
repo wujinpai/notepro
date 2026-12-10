@@ -60,15 +60,18 @@ export function decryptSecret(stored: string): string {
   }
 }
 
-// ---- 腾讯位置服务逆地理 address_component 解析：district（区县原样）→ city（去尾"市"）→ province ----
-export function parseTencentAddressComponent(ac: { province?: string; city?: string; district?: string } | null | undefined): { district: string; city: string; province: string; label: string } | null {
+// ---- 高德逆地理 addressComponent 解析：district（区县原样）→ city（去尾"市"）→ province ----
+// 高德直辖市 city 可能为空或空数组（province 即市名）；district 为空时退到 city/province。
+// adcode 为区县（有区县时）或城市的行政区划代码，供天气接口按城市查。
+export function parseAmapAddressComponent(ac: { province?: string; city?: string | string[]; district?: string | string[]; adcode?: string } | null | undefined): { district: string; city: string; province: string; adcode: string; label: string } | null {
   if (!ac) return null;
-  const district = String(ac.district || "").replace(/區/g, "区");
-  const city = String(ac.city || "").replace(/市$/, "");
+  const district = String(Array.isArray(ac.district) ? ac.district[0] || "" : ac.district || "").replace(/區/g, "区");
+  const city = String(Array.isArray(ac.city) ? ac.city[0] || "" : ac.city || "").replace(/市$/, "");
   const province = String(ac.province || "");
+  const adcode = String(ac.adcode || "");
   const label = district || city || province;
   if (!label) return null;
-  return { district, city, province, label };
+  return { district, city, province, adcode, label };
 }
 
 // ---- 签名（OAuth state / cookie）----
@@ -96,16 +99,3 @@ export const maskEmail = (email: string | null): string => {
   const head = name.slice(0, Math.min(2, name.length));
   return `${head}${"*".repeat(Math.max(1, name.length - head.length))}@${domain}`;
 };
-
-// ---- 和风 API Host 归一化/校验：只填主机名（可带端口），防 SSRF/注入 ----
-// 合法 → 返回小写归一化主机名；非法 → null
-export function normalizeQweatherHost(input: string | null | undefined): string | null {
-  if (!input) return null;
-  let h = String(input).trim();
-  h = h.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  if (!/^[A-Za-z0-9.-]{1,80}(?::\d{1,5})?$/.test(h)) return null;
-  const bare = h.split(":")[0];
-  if (!bare.includes(".")) return null; // 必须像个域名/IP，不接受裸词
-  if (/^[.-]|[.-]$/.test(bare) || bare.includes("..")) return null;
-  return h.toLowerCase();
-}

@@ -9,7 +9,7 @@ import { getStore } from "@edgeone/pages-blob";
 import { getDb, must, getSetting, getSettings, setSetting, deleteExpiredNotes, exportAllTables, importAllTables } from "./db.js";
 import type { UserRow, NoteRow, CommentRow, DmThreadRow } from "./db.js";
 import { env, envInt } from "./env.js";
-import { hashPassword, verifyPassword, sha256, encryptSecret, decryptSecret, verifyPayload, signPayload, maskEmail, randomToken, parseTencentAddressComponent, normalizeQweatherHost } from "./util.js";
+import { hashPassword, verifyPassword, sha256, encryptSecret, decryptSecret, verifyPayload, signPayload, maskEmail, randomToken, parseAmapAddressComponent } from "./util.js";
 import { sendEmailCode, verifyEmailCode, createWordChallenge, verifyWord, createSliderChallenge, verifySlider, consumeTicket, getSmtpConfig, sendMail } from "./mail.js";
 import {
   getUserById, getUserByUsername, getUserByEmail, publicUser, createSession, setSessionCookie, clearSessionCookie,
@@ -1271,123 +1271,108 @@ app.post("/api/admin/smtp/test", requireAdmin, ah(async (req, res) => {
 
 // ---- 天气与位置设置（和风天气 KEY + 腾讯位置服务 KEY，AES-256-GCM 加密存储，接口永不回显明文） ----
 app.get("/api/admin/geo", requireAdmin, ah(async (_req, res) => {
-  const s = await getSettings(["weather_enabled", "weather_qweather_key_enc", "weather_qweather_host_enc", "geo_enabled", "geo_qq_key_enc"]);
+  const s = await getSettings(["weather_enabled", "geo_enabled", "amap_key_enc"]);
   ok(res, {
-    weather: { enabled: s.get("weather_enabled") === "1", hasKey: !!s.get("weather_qweather_key_enc"), hasHost: !!s.get("weather_qweather_host_enc") },
-    geo: { enabled: s.get("geo_enabled") === "1", hasKey: !!s.get("geo_qq_key_enc") },
+    amap: { weatherEnabled: s.get("weather_enabled") === "1", geoEnabled: s.get("geo_enabled") === "1", hasKey: !!s.get("amap_key_enc") },
   });
 }));
 app.put("/api/admin/geo", requireAdmin, ah(async (req, res) => {
-  const b = req.body || {};
-  if (b.weather) {
-    await setSetting("weather_enabled", b.weather.enabled === false ? "0" : "1");
-    if (b.weather.clearKey) await setSetting("weather_qweather_key_enc", "");
-    else if (b.weather.key) await setSetting("weather_qweather_key_enc", encryptSecret(String(b.weather.key).trim().slice(0, 80)));
-    if (b.weather.clearHost) await setSetting("weather_qweather_host_enc", "");
-    else if (b.weather.host) {
-      const hn = normalizeQweatherHost(String(b.weather.host));
-      if (!hn) return fail(res, 400, "API Host 格式无效：只填主机名（如 xxx.qweatherapi.com），不要带 https://，仅允许字母、数字、点、横线");
-      await setSetting("weather_qweather_host_enc", encryptSecret(hn));
-    }
-  }
-  if (b.geo) {
-    await setSetting("geo_enabled", b.geo.enabled === false ? "0" : "1");
-    if (b.geo.clearKey) await setSetting("geo_qq_key_enc", "");
-    else if (b.geo.key) await setSetting("geo_qq_key_enc", encryptSecret(String(b.geo.key).trim().slice(0, 80)));
-  }
+  const b = req.body?.amap || {};
+  if (b.weatherEnabled !== undefined) await setSetting("weather_enabled", b.weatherEnabled === false ? "0" : "1");
+  if (b.geoEnabled !== undefined) await setSetting("geo_enabled", b.geoEnabled === false ? "0" : "1");
+  if (b.clearKey) await setSetting("amap_key_enc", "");
+  else if (b.key) await setSetting("amap_key_enc", encryptSecret(String(b.key).trim().slice(0, 80)));
   ok(res, {
-    weather: { hasKey: !!(await getSetting("weather_qweather_key_enc")), hasHost: !!(await getSetting("weather_qweather_host_enc")) },
-    geo: { hasKey: !!(await getSetting("geo_qq_key_enc")) },
+    amap: { hasKey: !!(await getSetting("amap_key_enc")) },
   });
 }));
 
 // 和风实况：只读设置、不打日志、不回显 key
-async function qweatherNow(lat: number, lon: number): Promise<{ desc: string; temp: number } | { qerror: string }> {
-  const key = decryptSecret(await getSetting("weather_qweather_key_enc"));
-  if (!key) return { qerror: "未配置 API KEY" };
-  if ((await getSetting("weather_enabled")) !== "1") return { qerror: "天气服务未启用" };
-  // 和风 API Host 必须走管理后台配置：为空即视为未配置（代码里不写死任何 host），直接回退
-  const host = normalizeQweatherHost(decryptSecret(await getSetting("weather_qweather_host_enc")));
-  if (!host) return { qerror: "未配置 API Host（请在管理后台「天气与位置」填写和风专属 API Host）" };
+// 高德 Web 服务：只读设置、不打日志、不回显 key
+// Key 在管理后台「天气与位置」配置（console.amap.com 申请 Web 服务 key）；逆地理与天气共用同一个 key。
+// AMAP_API 仅用于测试时指向本地 stub，默认走官方域名；调用时读（import 时不读）
+const amapApi = () => env("AMAP_API", "https://restapi.amap.com");
+async function amapRegeo(lat: number, lon: number): Promise<{ province: string; city: string; district: string; adcode: string } | { qerror: string }> {
+  const key = decryptSecret(await getSetting("amap_key_enc"));
+  if (!key) return { qerror: "未配置高德 Key（请在管理后台「天气与位置」填写）" };
   let status = 0, d: any = null;
   try {
-    const r = await fetch(`https://${host}/v7/weather/now?location=${lon.toFixed(2)},${lat.toFixed(2)}&key=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(8000) });
+    const r = await fetch(`${amapApi()}/v3/geocode/regeo?key=${encodeURIComponent(key)}&location=${lon.toFixed(5)},${lat.toFixed(5)}&extensions=base&output=json`, { signal: AbortSignal.timeout(8000) });
     status = r.status;
     const text = await r.text();
     try { d = text.trim() ? JSON.parse(text) : null; } catch { d = null; }
   } catch {
-    return { qerror: "请求和风接口失败（网络或超时）" };
+    return { qerror: "请求高德接口失败（网络或超时）" };
   }
-  if (status === 200 && d?.code === "200" && d?.now) {
-    const temp = Number(d.now.temp);
-    return { desc: String(d.now.text || ""), temp: Number.isFinite(temp) ? temp : NaN };
+  if (d?.status === "1" && d?.regeocode?.addressComponent) {
+    const ac = d.regeocode.addressComponent;
+    return {
+      province: String(ac.province || ""),
+      city: String(Array.isArray(ac.city) ? ac.city[0] || "" : ac.city || ""),
+      district: String(Array.isArray(ac.district) ? ac.district[0] || "" : ac.district || ""),
+      adcode: String(ac.adcode || ""),
+    };
   }
-  // 和风异常形态：HTTP 4xx/5xx + {error:{title,detail}}，或 200 + {code:"4xx"}
-  const ej = d?.error;
-  const invalidHost = /invalid host/i.test(`${ej?.title || ""} ${ej?.detail || ""}`);
-  if (status === 403 || ej?.status === 403 || invalidHost) {
-    return { qerror: "和风返回 403（Invalid Host）：请检查 API Host 是否为控制台（console.qweather.com）专属域名，如 xxx.qweatherapi.com" };
-  }
-  if (ej) return { qerror: `和风返回 ${ej.status ?? status}（${ej.title || ej.detail || "未知错误"}）` };
-  const codeMsg: Record<string, string> = {
-    "400": "请求错误", "401": "key 无效或无权限", "402": "超过访问次数", "403": "无访问权限",
-    "404": "位置不存在", "429": "访问过于频繁", "500": "和风服务异常",
-  };
-  const code = d?.code ?? `HTTP ${status}`;
-  return { qerror: `和风返回 ${code}${codeMsg[d?.code ?? ""] ? `（${codeMsg[d?.code ?? ""]}）` : ""}` };
+  return { qerror: `高德返回 ${d?.info || d?.infocode || ("HTTP " + status)}` };
 }
-// 编辑器自动获取：有 key 走和风实况，否则 503 由客户端回退 Open-Meteo（登录态，防额度滥用）
+// 高德逆地理：区县精度（label：区县 → 地级市 → 省）
+async function amapReverse(lat: number, lon: number): Promise<{ district: string; city: string; province: string; adcode: string; label: string } | { qerror: string }> {
+  if ((await getSetting("geo_enabled")) !== "1") return { qerror: "位置服务未启用" };
+  const r = await amapRegeo(lat, lon);
+  if ("qerror" in r) return r;
+  const p = parseAmapAddressComponent(r);
+  if (!p) return { qerror: "未解析到有效地址" };
+  return p;
+}
+// 高德天气实况：先逆地理拿 adcode，再按城市查天气（天气状况与温度均为高德原文）
+async function amapWeather(lat: number, lon: number): Promise<{ desc: string; temp: number } | { qerror: string }> {
+  if ((await getSetting("weather_enabled")) !== "1") return { qerror: "天气服务未启用" };
+  const r = await amapRegeo(lat, lon);
+  if ("qerror" in r) return r;
+  if (!r.adcode) return { qerror: "未解析到城市代码" };
+  const key = decryptSecret(await getSetting("amap_key_enc"));
+  if (!key) return { qerror: "未配置高德 Key（请在管理后台「天气与位置」填写）" };
+  let status = 0, d: any = null;
+  try {
+    const resp = await fetch(`${amapApi()}/v3/weather/weatherInfo?key=${encodeURIComponent(key)}&city=${encodeURIComponent(r.adcode)}&extensions=base&output=json`, { signal: AbortSignal.timeout(8000) });
+    status = resp.status;
+    const text = await resp.text();
+    try { d = text.trim() ? JSON.parse(text) : null; } catch { d = null; }
+  } catch {
+    return { qerror: "请求高德接口失败（网络或超时）" };
+  }
+  const live = d?.lives?.[0];
+  if (d?.status === "1" && live?.weather) {
+    const temp = Number(live.temperature);
+    return { desc: String(live.weather), temp: Number.isFinite(temp) ? temp : NaN };
+  }
+  return { qerror: `高德返回 ${d?.info || d?.infocode || ("HTTP " + status)}` };
+}
+// 编辑器自动获取：高德天气实况（登录态，防额度滥用）；失败返回 503，客户端提示手动填写
 app.get("/api/weather/current", requireAuth, ah(async (req, res) => {
   const lat = Number(req.query.lat), lon = Number(req.query.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return fail(res, 400, "坐标无效");
-  const r = await qweatherNow(lat, lon);
+  const r = await amapWeather(lat, lon);
   if ("qerror" in r) return res.status(503).json({ ok: false });
   ok(res, { desc: r.desc, temp: r.temp });
 }));
-app.post("/api/admin/geo/test-weather", requireAdmin, ah(async (req, res) => {
-  const lat = Number(req.body?.lat), lon = Number(req.body?.lon);
-  const r = await qweatherNow(Number.isFinite(lat) ? lat : 39.9042, Number.isFinite(lon) ? lon : 116.4074);
-  if ("qerror" in r) return ok(res, { ok: false, error: r.qerror });
-  ok(res, { ok: true, desc: r.desc, temp: r.temp });
-}));
-
-// 腾讯位置服务逆地理：只读设置、不打日志、不回显 key
-// TENCENT_GEO_API 仅用于测试时指向本地 stub，默认走官方域名；调用时读（import 时不读）
-const tencentGeoApi = () => env("TENCENT_GEO_API", "https://apis.map.qq.com");
-async function tencentReverse(lat: number, lon: number): Promise<{ district: string; city: string; province: string; label: string } | { qerror: string }> {
-  const key = decryptSecret(await getSetting("geo_qq_key_enc"));
-  if (!key) return { qerror: "未配置 Key" };
-  if ((await getSetting("geo_enabled")) !== "1") return { qerror: "位置服务未启用" };
-  let status = 0, d: any = null;
-  try {
-    const r = await fetch(`${tencentGeoApi()}/ws/geocoder/v1/?location=${lat.toFixed(5)},${lon.toFixed(5)}&key=${encodeURIComponent(key)}&get_poi=0`, { signal: AbortSignal.timeout(8000) });
-    status = r.status;
-    const text = await r.text();
-    try { d = text.trim() ? JSON.parse(text) : null; } catch { d = null; }
-  } catch {
-    return { qerror: "请求腾讯位置服务失败（网络或超时）" };
-  }
-  const ac = d?.result?.address_component;
-  if (d?.status === 0) {
-    const p = parseTencentAddressComponent(ac);
-    if (p) return p;
-    return { qerror: "未解析到有效地址" };
-  }
-  return { qerror: `腾讯返回 ${d?.status ?? ("HTTP " + status)}${d?.message ? `（${d.message}）` : ""}` };
-}
-// 编辑器自动获取：有腾讯 key 走其逆地理，否则 503 由客户端回退 BigDataCloud（登录态，防额度滥用）
+// 编辑器自动获取：高德逆地理（登录态，防额度滥用）；失败返回 503，客户端提示手动填写
 app.get("/api/geo/reverse", requireAuth, ah(async (req, res) => {
   const lat = Number(req.query.lat), lon = Number(req.query.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return fail(res, 400, "坐标无效");
-  const r = await tencentReverse(lat, lon);
+  const r = await amapReverse(lat, lon);
   if ("qerror" in r) return res.status(503).json({ ok: false });
   ok(res, { ...r });
 }));
-app.post("/api/admin/geo/test-geo", requireAdmin, ah(async (req, res) => {
-  // 固定用达州坐标验证 key 可用性与解析口径
-  const r = await tencentReverse(31.21, 107.47);
-  if ("qerror" in r) return ok(res, { ok: false, error: r.qerror });
-  ok(res, { ok: true, ...r });
+// 管理后台测试：逆地理 + 天气一次返回；默认用达州坐标验证 key 可用性与解析口径
+app.post("/api/admin/geo/test", requireAdmin, ah(async (req, res) => {
+  const lat = Number(req.body?.lat), lon = Number(req.body?.lon);
+  const la = Number.isFinite(lat) ? lat : 31.21, lo = Number.isFinite(lon) ? lon : 107.47;
+  const g = await amapReverse(la, lo);
+  if ("qerror" in g) return ok(res, { ok: false, error: g.qerror });
+  const w = await amapWeather(la, lo);
+  if ("qerror" in w) return ok(res, { ok: true, ...g, weatherError: w.qerror });
+  ok(res, { ok: true, ...g, desc: w.desc, temp: w.temp });
 }));
 
 // 图片代理：登录态 + SSRF 防护，供分享海报加载外链图（同源回源，无 CORS 问题）。

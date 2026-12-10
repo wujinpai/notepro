@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type NoteInfo, type SiteInfo } from "./api";
 import { PinIcon, TagInput } from "./components";
-import { wmoToZh } from "./weather";
 import { countImages, countVideos, renderMarkdown } from "./md";
 
 const COLOR_PRESETS = ["#e03131", "#e8590c", "#f08c00", "#2f9e44", "#1098ad", "#1971c2", "#7048e8", "#d6336c"];
@@ -197,7 +196,7 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
     };
   }, [colorOpen]);
 
-  // ---- 自动获取天气与位置：用户点一次，浏览器定位一次；坐标只发给两个公开接口，不存不报 ----
+  // ---- 自动获取天气与位置：用户点一次，浏览器定位一次；坐标只发给自家接口（高德），不存不报 ----
   const autoFillGeo = () => {
     if (!("geolocation" in navigator)) { setGeoMsg("当前环境不支持定位，请手动填写"); return; }
     setGeoBusy(true); setGeoMsg("");
@@ -205,55 +204,33 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
       (pos) => {
         const lat = pos.coords.latitude.toFixed(4);
         const lon = pos.coords.longitude.toFixed(4);
-        // 位置：先走自家 /api/geo/reverse（已配置腾讯 Key 则用其逆地理），失败静默回退 BigDataCloud
+        // 位置：高德逆地理（/api/geo/reverse，区县精度）；失败不回退，直接提示手动填写
         const geoP: Promise<string> = api
           .get<{ ok: boolean; label?: string }>(`/api/geo/reverse?lat=${lat}&lon=${lon}`)
           .then((d) => {
             if (d && d.ok && d.label) return d.label;
-            throw new Error("tx");
-          })
-          .catch(() => fetch(`https://api-bdc.io/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=zh`)
-            .then((r) => { if (!r.ok) throw new Error("geo"); return r.json(); })
-            .then((g: { localityInfo?: { administrative?: { adminLevel?: number; name?: string }[] }; locality?: string; city?: string; principalSubdivision?: string }) => {
-              // 位置：优先行政层级 6（区/县，名字原样保留，如"郫都区"）→ 5（地级市，去尾"市"，如"成都市"→"成都"）
-              // → 兜底 locality → city → principalSubdivision（省，仅在更细层级都没有时用）。
-              // BigDataCloud adminLevel 实测：2 国家 / 4 省或直辖市 / 5 地级市 / 6 区县 / 7 街道或开发区 / 8 社区
-              const admins = g?.localityInfo?.administrative || [];
-              const lvl6 = admins.find((a) => a.adminLevel === 6)?.name || "";
-              const lvl5 = admins.find((a) => a.adminLevel === 5)?.name || "";
-              let loc: string;
-              let cityLevel: boolean;
-              if (lvl6) { loc = lvl6; cityLevel = false; }
-              else if (lvl5) { loc = lvl5; cityLevel = true; }
-              else { loc = String(g?.locality || g?.city || g?.principalSubdivision || ""); cityLevel = true; }
-              loc = loc.replace(/區/g, "区"); // 接口 zh 偶有繁体"區"，统一简体
-              if (cityLevel) loc = loc.replace(/市$/, ""); // 市级及兜底去尾"市"；区/县名原样保留
-              return loc;
-            }));
-        // 天气：先走自家 /api/weather/current（已配置和风 KEY 则用其实况），失败静默回退 Open-Meteo
+            throw new Error("amap-geo");
+          });
+        // 天气：高德实况（/api/weather/current）；失败不回退，直接提示手动填写
         const wxP: Promise<{ desc: string; temp?: number }> = api
           .get<{ ok: boolean; desc?: string; temp?: number }>(`/api/weather/current?lat=${lat}&lon=${lon}`)
           .then((d) => {
             if (d && d.ok && d.desc) return { desc: d.desc, temp: typeof d.temp === "number" ? d.temp : undefined };
-            throw new Error("qw");
-          })
-          .catch(() => fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code`)
-            .then((r) => { if (!r.ok) throw new Error("wx"); return r.json(); })
-            .then((w: { current?: { weather_code?: number; temperature_2m?: number } }) => {
-              const desc = wmoToZh(w?.current?.weather_code);
-              if (!desc) throw new Error("wx");
-              const temp = w?.current?.temperature_2m;
-              return { desc, temp: typeof temp === "number" ? temp : undefined };
-            }));
-        void Promise.all([geoP, wxP]).then(([loc, w]) => {
+            throw new Error("amap-wx");
+          });
+        // 两路独立：哪路成功填哪路；都失败才提示手动填写
+        void Promise.allSettled([geoP, wxP]).then(([g, w]) => {
+          const loc = g.status === "fulfilled" ? g.value : "";
+          const wx = w.status === "fulfilled" ? w.value : null;
           if (loc) setLocation((v) => v || loc);
-          const desc = w.desc;
-          const temp = w.temp;
-          if (desc && typeof temp === "number") setWeather((v) => v || `${desc} ${Math.round(temp)}°C`);
-          else if (desc) setWeather((v) => v || desc);
-          if (!loc && !desc) setGeoMsg("获取失败，请手动填写");
-        }).catch(() => setGeoMsg("获取失败，请手动填写"))
-          .finally(() => setGeoBusy(false));
+          if (wx) {
+            const desc = wx.desc;
+            const temp = wx.temp;
+            if (desc && typeof temp === "number") setWeather((v) => v || `${desc} ${Math.round(temp)}°C`);
+            else if (desc) setWeather((v) => v || desc);
+          }
+          if (!loc && !wx) setGeoMsg("获取失败，请手动填写");
+        }).finally(() => setGeoBusy(false));
       },
       () => { setGeoBusy(false); setGeoMsg("定位失败，请手动填写"); },
       { timeout: 15000, maximumAge: 600000 },

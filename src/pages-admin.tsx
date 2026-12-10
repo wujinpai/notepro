@@ -295,23 +295,18 @@ function SmtpSettings() {
 }
 
 function GeoWeatherSettings() {
-  const [w, setW] = useState({ enabled: true, hasKey: false, hasHost: false });
-  const [g, setG] = useState({ enabled: true, hasKey: false });
-  const [wKey, setWKey] = useState("");
-  const [wHost, setWHost] = useState("");
-  const [gKey, setGKey] = useState("");
-  const [wMsg, setWMsg] = useState("");
-  const [gMsg, setGMsg] = useState("");
-  const [wTesting, setWTesting] = useState(false);
-  const [gTesting, setGTesting] = useState(false);
+  const [amap, setAmap] = useState({ weatherEnabled: true, geoEnabled: true, hasKey: false });
+  const [aKey, setAKey] = useState("");
+  const [aMsg, setAMsg] = useState("");
+  const [aTesting, setATesting] = useState(false);
   const [foldPref, setFoldPref] = useState<boolean | undefined>(() => {
     try { const v = localStorage.getItem("np-weather-fold"); return v === null ? undefined : v === "1"; } catch { return undefined; }
   });
   const [folded, setFolded] = useState(true);
   useEffect(() => {
-    api.get<{ weather: { enabled: boolean; hasKey: boolean; hasHost: boolean }; geo: { enabled: boolean; hasKey: boolean } }>("/api/admin/geo").then((d) => {
-      setW(d.weather); setG(d.geo);
-      if (foldPref === undefined) setFolded(d.weather.hasKey || d.geo.hasKey);
+    api.get<{ amap: { weatherEnabled: boolean; geoEnabled: boolean; hasKey: boolean } }>("/api/admin/geo").then((d) => {
+      setAmap(d.amap);
+      if (foldPref === undefined) setFolded(d.amap.hasKey);
     }).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -321,37 +316,25 @@ function GeoWeatherSettings() {
     setFoldPref(next);
     try { localStorage.setItem("np-weather-fold", next ? "1" : "0"); } catch { /* ignore */ }
   };
-  const status = (w.enabled && w.hasKey) || (g.enabled && g.hasKey) ? "已启用" : (w.hasKey || g.hasKey) ? "未启用" : "未配置";
-  const saveW = async (clear: "key" | "host" | false = false) => {
+  const status = amap.hasKey ? ((amap.weatherEnabled || amap.geoEnabled) ? "已启用" : "未启用") : "未配置";
+  const save = async (clear = false) => {
     try {
-      const body = clear === "key"
-        ? { weather: { enabled: w.enabled, clearKey: true } }
-        : clear === "host"
-          ? { weather: { enabled: w.enabled, clearHost: true } }
-          : { weather: { enabled: w.enabled, key: wKey || undefined, host: wHost || undefined } };
-      const d = await api.put<{ weather: { hasKey: boolean; hasHost: boolean } }>("/api/admin/geo", body);
-      setWKey(""); setWHost(""); setW((s) => ({ ...s, hasKey: d.weather.hasKey, hasHost: d.weather.hasHost }));
-      setWMsg(clear === "key" ? "和风 KEY 已清空，未配置时自动获取回退 Open-Meteo"
-        : clear === "host" ? "和风 API Host 已清空，未配置时自动获取回退 Open-Meteo"
-        : "天气设置已保存并即时生效");
-    } catch (e) { setWMsg((e as Error).message); }
+      const d = await api.put<{ amap: { hasKey: boolean } }>("/api/admin/geo", clear
+        ? { amap: { weatherEnabled: amap.weatherEnabled, geoEnabled: amap.geoEnabled, clearKey: true } }
+        : { amap: { weatherEnabled: amap.weatherEnabled, geoEnabled: amap.geoEnabled, key: aKey || undefined } });
+      setAKey(""); setAmap((s) => ({ ...s, hasKey: d.amap.hasKey }));
+      setAMsg(clear ? "高德 Key 已清空，自动获取将提示手动填写" : "高德设置已保存并即时生效");
+    } catch (e) { setAMsg((e as Error).message); }
   };
-  const saveG = async (clear = false) => {
-    try {
-      const d = await api.put<{ geo: { hasKey: boolean } }>("/api/admin/geo", clear ? { geo: { enabled: g.enabled, clearKey: true } } : { geo: { enabled: g.enabled, key: gKey || undefined } });
-      setGKey(""); setG((s) => ({ ...s, hasKey: d.geo.hasKey }));
-      setGMsg(clear ? "腾讯 Key 已清空，未配置时自动获取回退 BigDataCloud" : "位置设置已保存并即时生效");
-    } catch (e) { setGMsg((e as Error).message); }
-  };
-  const testW = () => {
-    setWTesting(true); setWMsg("");
+  const test = () => {
+    setATesting(true); setAMsg("");
     const run = (lat?: number, lon?: number) =>
-      api.post<{ ok: boolean; desc?: string; temp?: number; error?: string }>("/api/admin/geo/test-weather", lat != null ? { lat, lon } : {})
-        .then((d) => setWMsg(d.ok
-          ? `测试成功：${d.desc}${Number.isFinite(d.temp) ? ` ${Math.round(d.temp as number)}°C` : ""}`
+      api.post<{ ok: boolean; label?: string; district?: string; city?: string; desc?: string; temp?: number; weatherError?: string; error?: string }>("/api/admin/geo/test", lat != null ? { lat, lon } : {})
+        .then((d) => setAMsg(d.ok
+          ? `测试成功：${d.label}${d.district || d.city ? `（${d.district || ""}${d.city ? ` / ${d.city}` : ""}）` : ""}${d.desc ? ` · ${d.desc}${Number.isFinite(d.temp) ? ` ${Math.round(d.temp as number)}°C` : ""}` : ""}${d.weatherError ? `（天气：${d.weatherError}）` : ""}`
           : `测试失败：${d.error || "未知错误"}`))
-        .catch((e) => setWMsg(`测试失败：${(e as Error).message}`))
-        .finally(() => setWTesting(false));
+        .catch((e) => setAMsg(`测试失败：${(e as Error).message}`))
+        .finally(() => setATesting(false));
     if ("geolocation" in navigator) {
       navigator.geolocation.getCurrentPosition(
         (p) => void run(p.coords.latitude, p.coords.longitude),
@@ -359,14 +342,6 @@ function GeoWeatherSettings() {
         { timeout: 8000, maximumAge: 600000 },
       );
     } else void run();
-  };
-  const testG = async () => {
-    setGTesting(true); setGMsg("");
-    try {
-      const d = await api.post<{ ok: boolean; label?: string; district?: string; city?: string; error?: string }>("/api/admin/geo/test-geo", {});
-      setGMsg(d.ok ? `测试成功：${d.label}（${d.district || ""}${d.city ? ` / ${d.city}` : ""}）` : `测试失败：${d.error || "未知错误"}`);
-    } catch (e) { setGMsg(`测试失败：${(e as Error).message}`); }
-    finally { setGTesting(false); }
   };
   return (
     <div className="panel oauth-card">
@@ -379,31 +354,18 @@ function GeoWeatherSettings() {
       </button>
       <div className={`oauth-collapse${collapsed ? "" : " open"}`}>
         <div className="oauth-collapse-inner">
-          <h4 style={{ margin: "6px 0 2px" }}>天气（和风天气）</h4>
-          <p className="muted tiny">编辑器「自动获取」的天气来源。配置后优先使用和风实况（观测数据），未配置或失败时静默回退 Open-Meteo。在 <a href="https://dev.qweather.com" target="_blank" rel="noreferrer">dev.qweather.com</a> 注册免费订阅后把 KEY 填到下面（只存加密值，永不回显）。和风新版要求使用专属 API Host：去 <a href="https://console.qweather.com" target="_blank" rel="noreferrer">console.qweather.com</a> → 设置/API 管理复制，只填主机名（如 abc123.def.qweatherapi.com），不要带 https://。</p>
+          <h4 style={{ margin: "6px 0 2px" }}>高德地图（天气与位置）</h4>
+          <p className="muted tiny">编辑器「自动获取」的天气与位置来源，全部走高德 Web 服务（逆地理 + 天气实况），不再回退其他服务。在 <a href="https://console.amap.com" target="_blank" rel="noreferrer">console.amap.com</a> 创建应用后，把 Web 服务 Key 填到下面（只存加密值，永不回显）。Key 须开通「地理编码」与「天气查询」服务。</p>
           <div className="form">
-            <label className="check"><input type="checkbox" checked={w.enabled} onChange={(e) => setW({ ...w, enabled: e.target.checked })} /> 启用和风天气实况</label>
-            <label>QWeather API KEY<input type="password" value={wKey} placeholder={w.hasKey ? "已设置（留空不改）" : "未设置"} onChange={(e) => setWKey(e.target.value)} autoComplete="off" /></label>
-            <label>和风 API Host<input value={wHost} placeholder={w.hasHost ? "已设置（留空不改）" : "如 your-host.qweatherapi.com"} onChange={(e) => setWHost(e.target.value)} autoComplete="off" /></label>
+            <label className="check"><input type="checkbox" checked={amap.weatherEnabled} onChange={(e) => setAmap({ ...amap, weatherEnabled: e.target.checked })} /> 启用高德天气实况</label>
+            <label className="check"><input type="checkbox" checked={amap.geoEnabled} onChange={(e) => setAmap({ ...amap, geoEnabled: e.target.checked })} /> 启用高德逆地理（位置）</label>
+            <label>高德 Web 服务 Key<input type="password" value={aKey} placeholder={amap.hasKey ? "已设置（留空不改）" : "未设置"} onChange={(e) => setAKey(e.target.value)} autoComplete="off" /></label>
           </div>
-          {wMsg && <p className="ok-text">{wMsg}</p>}
+          {aMsg && <p className="ok-text">{aMsg}</p>}
           <div className="btn-row">
-            <button className="btn btn-primary" onClick={() => void saveW(false)}>保存天气</button>
-            <button className="btn btn-ghost" disabled={wTesting} onClick={testW}>{wTesting ? "测试中…" : "测试"}</button>
-            {w.hasKey && <button className="btn btn-danger btn-sm" onClick={() => void saveW("key")}>清空 KEY</button>}
-            {w.hasHost && <button className="btn btn-ghost btn-sm" onClick={() => void saveW("host")}>清空 Host</button>}
-          </div>
-          <h4 style={{ margin: "14px 0 2px" }}>位置（腾讯位置服务）</h4>
-          <p className="muted tiny">编辑器「自动获取」的位置来源。配置后优先使用腾讯逆地理（区县精度），未配置或失败时静默回退 BigDataCloud。在 <a href="https://lbs.qq.com" target="_blank" rel="noreferrer">lbs.qq.com</a> 申请 Key 后填到下面（只存加密值，永不回显）。</p>
-          <div className="form">
-            <label className="check"><input type="checkbox" checked={g.enabled} onChange={(e) => setG({ ...g, enabled: e.target.checked })} /> 启用腾讯位置服务逆地理</label>
-            <label>腾讯位置服务 Key<input type="password" value={gKey} placeholder={g.hasKey ? "已设置（留空不改）" : "未设置"} onChange={(e) => setGKey(e.target.value)} autoComplete="off" /></label>
-          </div>
-          {gMsg && <p className="ok-text">{gMsg}</p>}
-          <div className="btn-row">
-            <button className="btn btn-primary" onClick={() => void saveG(false)}>保存位置</button>
-            <button className="btn btn-ghost" disabled={gTesting} onClick={() => void testG()}>{gTesting ? "测试中…" : "测试"}</button>
-            {g.hasKey && <button className="btn btn-danger btn-sm" onClick={() => void saveG(true)}>清空 KEY</button>}
+            <button className="btn btn-primary" onClick={() => void save(false)}>保存</button>
+            <button className="btn btn-ghost" disabled={aTesting} onClick={test}>{aTesting ? "测试中…" : "测试"}</button>
+            {amap.hasKey && <button className="btn btn-danger btn-sm" onClick={() => void save(true)}>清空 KEY</button>}
           </div>
         </div>
       </div>
