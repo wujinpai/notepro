@@ -180,7 +180,7 @@ a.note-author-link:hover { color: var(--accent); }
 .note-meta-line > a.note-author-link { display: inline-flex; flex: none; }
 .note-meta-top > a.note-author-link { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 公开用户主页 */
-.user-profile-head { display: flex; gap: 16px; align-items: center; margin-bottom: 16px; }
+.user-profile-head { display: flex; gap: 16px; align-items: center; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 .user-profile-meta { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
 .user-profile-meta strong { font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .user-profile-meta span { overflow: hidden; text-overflow: ellipsis; }
@@ -253,8 +253,6 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 
 /* 笔记卡片与详情 */
 .note-card { border-bottom: 1px solid var(--border); padding: 18px 0; cursor: pointer; min-width: 0; }
-.note-card:hover { background: var(--surface2); }
-.note-card:hover .note-body.folded::after { background: linear-gradient(transparent, var(--surface2)); }
 .note-card header { display: flex; align-items: center; gap: 10px; }
 .note-meta { display: flex; flex-direction: column; min-width: 0; margin-right: auto; }
 .note-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
