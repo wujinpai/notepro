@@ -157,7 +157,7 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
             ))}
           </div>
         ) : (
-          notes.map((n) => <NoteCard key={n.id} note={n} onOpen={onOpenNote} onComment={onComment} onTag={onTag} />)
+          notes.map((n) => <NoteCard key={n.id} note={n} onComment={onComment} onTag={onTag} />)
         )}
         {settled && !loading && notes.length === 0 && !errMsg && (
           <div className="empty">暂无笔记{user ? "，点击右上角「笔记」发布第一篇" : ""}。</div>

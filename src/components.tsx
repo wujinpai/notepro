@@ -795,8 +795,8 @@ export function imageHit(e: React.MouseEvent): { images: string[]; index: number
 }
 
 // ---------- 笔记卡片 ----------
-export function NoteCard({ note, onOpen, onComment, onTag }: {
-  note: NoteInfo; onOpen: (n: NoteInfo) => void; onComment: (n: NoteInfo) => void; onTag?: (t: string) => void;
+export function NoteCard({ note, onComment, onTag }: {
+  note: NoteInfo; onComment: (n: NoteInfo) => void; onTag?: (t: string) => void;
 }) {
   const imgs = imagesOf(note.content);
   const [lb, setLb] = useState<{ images: string[]; index: number } | null>(null);
@@ -813,7 +813,7 @@ export function NoteCard({ note, onOpen, onComment, onTag }: {
   const longBody = bodyHtml && (plainLen > 600 || lineCount > 10);
   return (
     <>
-    <article className={`note-card moment${note.allowComments ? "" : " no-open"}`} onClick={(e) => { if (!note.allowComments) return; if ((e.target as HTMLElement).closest("a,button")) return; onOpen(note); }}>
+    <article className="note-card moment">
       {note.author && (
         <a href={`/user/${note.author.username}`} className="note-author-link moment-avatar" title={`查看 ${note.author.nickname} 的主页`}>
           <Avatar url={note.author.avatar} name={note.author.nickname} size={40} />

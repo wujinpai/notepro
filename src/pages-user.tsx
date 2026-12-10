@@ -70,7 +70,7 @@ export function UserProfilePage({ username, site, onOpenNote, onComment, onTag }
         <>
           <div className="feed">
             {notes.map((n) => (
-              <NoteCard key={n.id} note={n} onOpen={onOpenNote} onComment={onComment} onTag={onTag} />
+              <NoteCard key={n.id} note={n} onComment={onComment} onTag={onTag} />
             ))}
           </div>
           {total > size && (

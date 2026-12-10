@@ -252,14 +252,12 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .drawer-user-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 笔记卡片与详情 */
-.note-card { border-bottom: 1px solid var(--border); padding: 18px 0; cursor: pointer; min-width: 0; }
+.note-card { border-bottom: 1px solid var(--border); padding: 18px 0; min-width: 0; }
 /* 朋友圈风格：头像左、内容右两栏；昵称按朋友圈用强调蓝 */
 .note-card.moment { display: flex; gap: 10px; }
 .note-card.moment > a.note-author-link { display: inline-flex; flex: none; align-self: flex-start; }
 .note-card.moment .moment-main { flex: 1; min-width: 0; }
 .note-card.moment .note-meta-top > a.note-author-link { color: var(--accent); }
-/* 未开启评论的卡片不跳转、也不显示手型 */
-.note-card.no-open { cursor: default; }
 /* 底部时间放天气前面，灰字 */
 .foot-time { color: var(--muted); font-size: 13px; flex: none; }
 .note-card header { display: flex; align-items: center; gap: 10px; }
