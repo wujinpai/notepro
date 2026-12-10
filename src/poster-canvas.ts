@@ -50,16 +50,28 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxW: number): st
   return lines.length ? lines : [""];
 }
 
-// 纯文本摘要（去 markdown 语法），复刻 excerpt() 的截断口径
+// 纯文本摘要（去 markdown 语法），复刻 excerpt() 的截断口径；
+// 保留换行与行首空格，海报排版与正文一致：连续行紧挨、空行分段。
 export function plainExcerpt(content: string, n = 300): string {
-  const t = (content || "")
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/\[color=#[0-9a-fA-F]{6}\]([^\n]*?)\[\/color\]/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/[#>*`\-]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  // 代码块整块删掉（不留空行）
+  const noFence = (content || "").replace(/```[\s\S]*?```/g, "");
+  const out: string[] = [];
+  for (const raw of noFence.split(/\r?\n/)) {
+    const line = raw
+      .replace(/\[color=#[0-9a-fA-F]{6}\]([^\n]*?)\[\/color\]/g, "$1")
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/[#>*`\-]/g, "");
+    if (!line.trim()) {
+      // 原本就是空行 → 保留一个作段落分隔；去语法后变空的行（单图行等）直接丢掉
+      if (!raw.trim() && out.length && out[out.length - 1] !== "") out.push("");
+      continue;
+    }
+    out.push(line);
+  }
+  while (out.length && out[0] === "") out.shift();
+  while (out.length && out[out.length - 1] === "") out.pop();
+  const t = out.join("\n");
   return t.length > n ? t.slice(0, n) + "…" : t;
 }
 
