@@ -813,17 +813,17 @@ export function NoteCard({ note, onOpen, onComment, onTag }: {
   const longBody = bodyHtml && (plainLen > 600 || lineCount > 10);
   return (
     <>
-    <article className="note-card" onClick={() => onOpen(note)}>
+    <article className="note-card" onClick={(e) => { if ((e.target as HTMLElement).closest("a,button")) return; onOpen(note); }}>
       <header>
         {note.author && (
-          <a href={`/user/${note.author.username}`} className="note-author-link" onClick={(e) => e.stopPropagation()} title={`查看 ${note.author.nickname} 的主页`}>
+          <a href={`/user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
             <Avatar url={note.author.avatar} name={note.author.nickname} size={34} />
           </a>
         )}
         <div className="note-meta">
           <span className="note-meta-top">
             {note.author ? (
-              <a href={`/user/${note.author.username}`} className="note-author-link" onClick={(e) => e.stopPropagation()} title={`查看 ${note.author.nickname} 的主页`}>
+              <a href={`/user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
                 <strong>{note.author.nickname}</strong>
               </a>
             ) : (

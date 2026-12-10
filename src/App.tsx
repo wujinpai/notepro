@@ -221,6 +221,24 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, [navigateTo]);
 
+  // 全站内部链接统一走无刷新跳转：拦截文档里的 <a href="/..."> 点击，
+  // 用 go() 做 History API 跳转；已自行 preventDefault 的链接、
+  // 新标签/修饰键点击、站外链接、target=_blank、下载链接不拦截。
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = (e.target as HTMLElement).closest("a");
+      if (!a) return;
+      const href = a.getAttribute("href");
+      if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+      if (a.target === "_blank" || a.hasAttribute("download")) return;
+      e.preventDefault();
+      go(href);
+    };
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, [go]);
+
   // 搜索条展开时自动聚焦；Esc 收起（过滤词保留，图标亮起表示仍在过滤）
   useEffect(() => {
     if (!searchOpen) return;
