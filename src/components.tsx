@@ -856,8 +856,8 @@ export function NoteCard({ note, onComment, onTag }: {
         </div>
         {note.pinned && <span className="badge badge-pin">置顶</span>}
         {note.visibility === "private" && <span className="badge">私密</span>}
-        {note.visibility === "login" && <span className="badge">登录可见</span>}
         {note.archived && <span className="badge">归档</span>}
+        {note.expiresAt && <span className="badge">{Math.max(1, Math.ceil((note.expiresAt - Date.now()) / 86400000))}天后删除</span>}
         {note.tags.length === 1 && (
           <button type="button" className="chip head-tag-right" title={`按标签 #${note.tags[0]} 筛选`}
             onClick={(e) => pickTag(e, note.tags[0])}>#{note.tags[0]}</button>

@@ -756,6 +756,11 @@ app.get("/api/share/:token", ah(async (req, res) => {
   if (!n) return fail(res, 404, "链接不存在或已失效");
   const author = await getUserById(n.user_id);
   if (!author || author.status !== "active") return fail(res, 404, "链接不存在或已失效");
+  // 登录可见的笔记：分享链接也须登录后才能看，token 本身不是凭证
+  if (n.visibility === "login") {
+    const me = await getSessionUser(req);
+    if (!me) return fail(res, 401, "登录可见");
+  }
   if (req.query.view === "1") bumpViews(n.id);
   ok(res, { note: (await notesJson([n]))[0] });
 }));
