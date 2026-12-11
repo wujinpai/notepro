@@ -224,6 +224,8 @@ export default function App() {
   // 全站内部链接统一走无刷新跳转：拦截文档里的 <a href="/..."> 点击，
   // 用 go() 做 History API 跳转；已自行 preventDefault 的链接、
   // 新标签/修饰键点击、站外链接、target=_blank、下载链接不拦截。
+  // /api/ 开头的不是页面路由（如 OAuth 发起 /api/auth/oauth/.../start、绑定），
+  // 必须放过、走整页导航，否则会被 go() 当成不存在的路由吞回首页。
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -231,6 +233,7 @@ export default function App() {
       if (!a) return;
       const href = a.getAttribute("href");
       if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+      if (href.startsWith("/api/")) return;
       if (a.target === "_blank" || a.hasAttribute("download")) return;
       e.preventDefault();
       go(href);
