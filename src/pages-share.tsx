@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, bootSite, cacheSite, applyAccent, fmtTime, type NoteInfo, type SiteInfo } from "./api";
-import { AuthDialog, Avatar, GithubIcon, Lightbox, LocationBadge, WeatherBadge, imageHit } from "./components";
+import { AuthDialog, Avatar, BubbleIcon, GithubIcon, Lightbox, LocationBadge, WeatherBadge, imageHit } from "./components";
 import { renderMarkdown } from "./md";
 
 // 独立分享页（/s/<token> 真实路径）与公开笔记只读页（/n/<id>）：极简品牌行 + 笔记正文 + 页脚备案，无任何作者控件
@@ -74,22 +74,30 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
         {state === "ok" && note && (
           <>
             <article className="note-card moment">
-              <a className="note-author-link moment-avatar">
-                <Avatar url={note.author?.avatar} name={note.author?.nickname} size={40} />
-              </a>
+              {note.author && (
+                <a href={`/user/${note.author.username}`} className="note-author-link moment-avatar" title={`查看 ${note.author.nickname} 的主页`}>
+                  <Avatar url={note.author.avatar} name={note.author.nickname} size={40} />
+                </a>
+              )}
               <div className="moment-main">
                 <header>
                   <div className="note-meta">
                     <span className="note-meta-top">
-                      <a className="note-author-link"><strong>{note.author?.nickname || "用户"}</strong></a>
+                      {note.author ? (
+                        <a href={`/user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
+                          <strong>{note.author.nickname}</strong>
+                        </a>
+                      ) : (
+                        <strong>用户</strong>
+                      )}
                       {note.tags.length > 1 && (
                         <span className="head-tags">{note.tags.map((t) => <span key={t} className="chip">#{t}</span>)}</span>
                       )}
                     </span>
                   </div>
+                  {note.expiresAt && <span className="badge">{Math.max(1, Math.ceil((note.expiresAt - Date.now()) / 86400000))}天后删除</span>}
                   {note.pinned && <span className="badge badge-pin">置顶</span>}
                   {note.visibility === "private" && <span className="badge">私密</span>}
-                  {note.expiresAt && <span className="badge">{Math.max(1, Math.ceil((note.expiresAt - Date.now()) / 86400000))}天后删除</span>}
                   {note.tags.length === 1 && <span className="chip head-tag-right">#{note.tags[0]}</span>}
                 </header>
                 {note.title && <h3>{note.title}</h3>}
@@ -106,10 +114,18 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
                       {note.location && <LocationBadge text={note.location} />}
                     </span>
                   )}
+                  <span className="foot-acts">
+                    {note.allowComments && (
+                      <a href={`/note/${note.id}`} className="act-btn" aria-label={`评论（${note.commentCount} 条）`} title="评论">
+                        <BubbleIcon /><span className="act-count">{note.commentCount}</span>
+                      </a>
+                    )}
+                  </span>
                 </div>
               </div>
             </article>
             <div className="share-home-row">
+              {note.author && <a className="btn btn-ghost" href={`/user/${note.author.username}`}>查看作者主页</a>}
               <a className="btn btn-ghost" href="/">回首页看更多</a>
             </div>
           </>

@@ -266,6 +266,10 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 /* 底部时间放天气前面，灰字 */
 .foot-time { color: var(--muted); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-card header { display: flex; align-items: center; gap: 10px; }
+.note-card header .badge { flex: none; }
+/* 未登录时首页的登录可见卡片：内容处只露一个可点的「仅登录可见」提示，点才弹登录框 */
+.gated-prompt { display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; background: none; border: 1px dashed var(--border); border-radius: var(--r-ctl); color: var(--muted); font-size: 14px; padding: 8px 12px; cursor: pointer; }
+.gated-prompt:hover { color: var(--accent); border-color: var(--accent); }
 .note-meta { display: flex; flex-direction: column; min-width: 0; margin-right: auto; }
 .note-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-card h3 { font-size: 18px; margin-top: 10px; overflow-wrap: anywhere; }
@@ -413,7 +417,7 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .share-main { flex: 1; width: 100%; max-width: 760px; margin: 0 auto; padding: 4px 16px calc(var(--footer-h) + env(safe-area-inset-bottom) + 24px); min-width: 0; }
 .share-card { border: 1px solid var(--border); border-radius: var(--r-card); background: var(--card); box-shadow: var(--shadow-card); padding: 20px; min-width: 0; }
 .share-card h1 { font-size: 24px; margin: 12px 0 8px; overflow-wrap: anywhere; }
-.share-home-row { display: flex; justify-content: center; margin-top: 18px; }
+.share-home-row { display: flex; justify-content: center; margin-top: 18px; gap: 12px; }
 
 /* 表单 */
 .form { display: flex; flex-direction: column; gap: 12px; }

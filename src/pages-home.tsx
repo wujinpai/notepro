@@ -47,10 +47,12 @@ export function Calendar({ month, days, selected, onMonth, onSelect }: {
 
 // 首页信息流模块级缓存：刷新/从详情页返回时，筛选一致则先瞬间渲染缓存，再静默刷新
 let feedCache: { key: string; notes: NoteInfo[]; total: number } | null = null;
-const feedKey = (page: number, tag: string, q: string, date: string) => `${page}|${tag}|${q}|${date}`;
+const feedKey = (page: number, tag: string, q: string, date: string, authed: string) => `${page}|${tag}|${q}|${date}|${authed}`;
 
-export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, onTag, date, onDate, month, onMonth, days, tags, onListSettled }: {  user: UserInfo | null; site: SiteInfo; onOpenNote: (n: NoteInfo) => void;
+export function HomePage({ user, site, onOpenNote, onComment, onLoginRequest, q, onSearch, tag, onTag, date, onDate, month, onMonth, days, tags, onListSettled }: {  user: UserInfo | null; site: SiteInfo; onOpenNote: (n: NoteInfo) => void;
   onComment: (n: NoteInfo) => void;
+  // 未登录时点门禁卡片的「仅登录可见」才弹登录框（不自动弹）
+  onLoginRequest: () => void;
   q: string; onSearch: (v: string) => void;
   // 标签/日期过滤与日历数据由 App 层持有（抽屉与桌面侧栏共用同一份状态）
   tag: string; onTag: (t: string) => void;
@@ -60,7 +62,7 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
   onListSettled?: () => void;
 }) {
   const [page, setPage] = useState(1);
-  const key = feedKey(page, tag, q, date);
+  const key = feedKey(page, tag, q, date, user ? "1" : "0");
   // 挂载瞬间：筛选一致且有缓存 → 直接渲染缓存（从详情页返回不闪），再静默刷新
   const cached = feedCache && feedCache.key === key ? feedCache : null;
   const [notes, setNotes] = useState<NoteInfo[]>(() => cached?.notes ?? []);
@@ -104,7 +106,8 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
     } finally {
       if (id === reqRef.current && keyRef.current === k && !silent) setLoading(false);
     }
-  }, [page, tag, q, date]);
+    // 登录态变化也重拉：未登录的门禁卡片登录后要换成正文，退出后要换回门禁
+  }, [page, tag, q, date, user]);
 
   // 搜索词/标签/日期任一过滤变化时回第一页（含抽屉在非首页设置后带回的过滤）
   useEffect(() => { setPage(1); }, [q, tag, date]);
@@ -157,7 +160,7 @@ export function HomePage({ user, site, onOpenNote, onComment, q, onSearch, tag, 
             ))}
           </div>
         ) : (
-          notes.map((n) => <NoteCard key={n.id} note={n} onComment={onComment} onTag={onTag} />)
+          notes.map((n) => <NoteCard key={n.id} note={n} onComment={onComment} onTag={onTag} onLoginRequest={onLoginRequest} />)
         )}
         {settled && !loading && notes.length === 0 && !errMsg && (
           <div className="empty">暂无笔记{user ? "，点击右上角「笔记」发布第一篇" : ""}。</div>

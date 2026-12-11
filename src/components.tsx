@@ -809,8 +809,10 @@ export function imageHit(e: React.MouseEvent): { images: string[]; index: number
 }
 
 // ---------- 笔记卡片 ----------
-export function NoteCard({ note, onComment, onTag }: {
+export function NoteCard({ note, onComment, onTag, onLoginRequest }: {
   note: NoteInfo; onComment: (n: NoteInfo) => void; onTag?: (t: string) => void;
+  // 未登录时点门禁卡片的「仅登录可见」才弹登录框（不自动弹）
+  onLoginRequest?: () => void;
 }) {
   const imgs = imagesOf(note.content);
   const [lb, setLb] = useState<{ images: string[]; index: number } | null>(null);
@@ -825,6 +827,39 @@ export function NoteCard({ note, onComment, onTag }: {
     return t && !/^!\[[^\]]*\]\([^)]*\)$/.test(t);
   }).length;
   const longBody = bodyHtml && (plainLen > 600 || lineCount > 10);
+  // 未登录时的登录可见卡片：只露作者与时间，正文处是可点的「仅登录可见」，点才弹登录框
+  if (note.gated) {
+    return (
+      <article className="note-card moment">
+        {note.author && (
+          <a href={`/user/${note.author.username}`} className="note-author-link moment-avatar" title={`查看 ${note.author.nickname} 的主页`}>
+            <Avatar url={note.author.avatar} name={note.author.nickname} size={40} />
+          </a>
+        )}
+        <div className="moment-main">
+          <header>
+            <div className="note-meta">
+              <span className="note-meta-top">
+                {note.author ? (
+                  <a href={`/user/${note.author.username}`} className="note-author-link" title={`查看 ${note.author.nickname} 的主页`}>
+                    <strong>{note.author.nickname}</strong>
+                  </a>
+                ) : (
+                  <strong>用户</strong>
+                )}
+              </span>
+            </div>
+          </header>
+          <div className="note-body">
+            <button type="button" className="gated-prompt" onClick={() => onLoginRequest?.()}>仅登录可见</button>
+          </div>
+          <div className="note-card-foot">
+            <span className="foot-time">{fmtTime(note.createdAt)}</span>
+          </div>
+        </div>
+      </article>
+    );
+  }
   return (
     <>
     <article className="note-card moment">
@@ -854,10 +889,10 @@ export function NoteCard({ note, onComment, onTag }: {
             )}
           </span>
         </div>
+        {note.expiresAt && <span className="badge">{Math.max(1, Math.ceil((note.expiresAt - Date.now()) / 86400000))}天后删除</span>}
         {note.pinned && <span className="badge badge-pin">置顶</span>}
         {note.visibility === "private" && <span className="badge">私密</span>}
         {note.archived && <span className="badge">归档</span>}
-        {note.expiresAt && <span className="badge">{Math.max(1, Math.ceil((note.expiresAt - Date.now()) / 86400000))}天后删除</span>}
         {note.tags.length === 1 && (
           <button type="button" className="chip head-tag-right" title={`按标签 #${note.tags[0]} 筛选`}
             onClick={(e) => pickTag(e, note.tags[0])}>#{note.tags[0]}</button>

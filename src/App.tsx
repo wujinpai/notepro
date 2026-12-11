@@ -436,7 +436,7 @@ export default function App() {
           <UserProfilePage key={userMatch[1]} username={userMatch[1]} site={site} onOpenNote={openNote} onComment={openComment}
             onTag={(t) => { setTagFilterf(t); go("/"); }} />
         ) : (
-          <HomePage user={user} site={site} onOpenNote={openNote} onComment={openComment}
+          <HomePage user={user} site={site} onOpenNote={openNote} onComment={openComment} onLoginRequest={() => setAuthOpen(true)}
             q={q} onSearch={setQf}
             tag={tagFilter} onTag={setTagFilterf} date={dateFilter} onDate={setDateFilterf}
             month={calMonth} onMonth={setCalMonth} days={calDays} tags={allTags} onListSettled={handleListSettled} />

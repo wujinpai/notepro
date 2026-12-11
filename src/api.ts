@@ -8,6 +8,8 @@ export interface NoteInfo {
   weather: string; location: string; visibility: string; pinned: boolean; archived: boolean;
   createdAt: number; updatedAt: number; author: AuthorInfo | null;
   allowComments: boolean; commentCount: number; viewCount: number; expiresAt: number | null;
+  // gated：未登录时首页的登录可见卡片（标题/正文/标签等已抹掉，只剩作者与时间）
+  gated?: boolean;
 }
 export interface CommentInfo {
   id: number; noteId: number; userId: number; content: string; createdAt: number;

@@ -254,7 +254,7 @@ CREATE OR REPLACE FUNCTION np_list_notes(
   JOIN users u ON u.id = n.user_id
   WHERE ((p_user_id IS NOT NULL AND n.user_id = p_user_id AND n.archived = 0)
          OR (p_user_id IS NULL AND n.visibility = 'public' AND n.archived = 0 AND u.status = 'active')
-         OR (p_user_id IS NULL AND p_viewer_id IS NOT NULL AND n.visibility = 'login' AND n.archived = 0 AND u.status = 'active'))
+         OR (p_user_id IS NULL AND n.visibility = 'login' AND n.archived = 0 AND u.status = 'active'))
     AND (p_tag_like = '' OR n.tags LIKE p_tag_like ESCAPE '\')
     AND (p_q_like = '' OR n.title ILIKE p_q_like ESCAPE '\' OR n.content ILIKE p_q_like ESCAPE '\')
     AND (p_date = '' OR to_char(to_timestamp(n.created_at / 1000.0) AT TIME ZONE p_tz, 'YYYY-MM-DD') = p_date)
@@ -277,7 +277,7 @@ RETURNS TABLE(day text, cnt bigint) LANGUAGE sql STABLE AS $$
     AND to_char(to_timestamp(n.created_at / 1000.0) AT TIME ZONE p_tz, 'YYYY-MM') = p_month
     AND ((p_user_id IS NOT NULL AND n.user_id = p_user_id)
          OR (p_user_id IS NULL AND n.visibility = 'public' AND u.status = 'active')
-         OR (p_user_id IS NULL AND p_viewer_id IS NOT NULL AND n.visibility = 'login' AND u.status = 'active'))
+         OR (p_user_id IS NULL AND n.visibility = 'login' AND u.status = 'active'))
   GROUP BY 1
   ORDER BY 1;
 $$;
