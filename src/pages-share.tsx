@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { api, bootSite, cacheSite, applyAccent, fmtTime, type NoteInfo, type SiteInfo } from "./api";
-import { AuthDialog, Avatar, BubbleIcon, GithubIcon, Lightbox, LocationBadge, WeatherBadge, imageHit } from "./components";
+import { AuthDialog, Avatar, BubbleIcon, GithubIcon, Lightbox, LocationBadge, NoteCard, WeatherBadge, imageHit } from "./components";
 import { renderMarkdown } from "./md";
 
 // 独立分享页（/s/<token> 真实路径）与公开笔记只读页（/n/<id>）：极简品牌行 + 笔记正文 + 页脚备案，无任何作者控件
-// 分享链接与广场同口径：登录可见的笔记未登录时只显示门禁并弹登录框，凭 token 也不放行
+// 分享链接与广场同口径：登录可见的笔记未登录时显示和首页一样的门禁卡片（只露作者/时间，点「仅登录可见」才弹登录框），凭 token 也不放行
 export function SharePage({ token, noteId }: { token?: string; noteId?: number }) {
   // 初始站点信息与主应用同口径：本地缓存，未就绪时品牌区只占位，不闪蓝 N 与默认名
   const [site, setSite] = useState<SiteInfo | null>(() => {
@@ -13,7 +13,7 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
     return s;
   });
   const [note, setNote] = useState<NoteInfo | null>(null);
-  const [state, setState] = useState<"loading" | "ok" | "bad" | "login">("loading");
+  const [state, setState] = useState<"loading" | "ok" | "bad">("loading");
   const [lb, setLb] = useState<{ images: string[]; index: number } | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -26,12 +26,7 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
     let dead = false;
     api.get<{ note: NoteInfo }>(fetchUrl)
       .then((d) => { if (!dead) { setNote(d.note); setState("ok"); } })
-      .catch((e) => {
-        if (dead) return;
-        // 服务端 401「登录可见」：显示门禁并自动弹登录框，登录成功后重拉
-        if (e instanceof Error && e.message === "登录可见") { setState("login"); setAuthOpen(true); }
-        else setState("bad");
-      });
+      .catch(() => { if (!dead) setState("bad"); });
     return () => { dead = true; };
   }, [fetchUrl, retry]);
   useEffect(() => {
@@ -60,18 +55,15 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
             </div>
           </div>
         )}
-        {state === "login" && (
-          <div className="share-card">
-            <div className="empty">
-              这篇笔记仅登录可见。
-              <div className="share-home-row">
-                <button type="button" className="btn btn-primary" onClick={() => setAuthOpen(true)}>登录查看</button>
-                <a className="btn btn-ghost" href="/">回首页</a>
-              </div>
+        {state === "ok" && note && note.gated && (
+          <>
+            <NoteCard note={note} onComment={() => {}} onLoginRequest={() => setAuthOpen(true)} />
+            <div className="share-home-row">
+              <a className="btn btn-ghost" href="/">回首页</a>
             </div>
-          </div>
+          </>
         )}
-        {state === "ok" && note && (
+        {state === "ok" && note && !note.gated && (
           <>
             <article className="note-card moment">
               {note.author && (
