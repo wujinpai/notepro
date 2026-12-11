@@ -267,6 +267,8 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .foot-time { color: var(--muted); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-card header { display: flex; align-items: center; gap: 10px; }
 .note-card header .badge { flex: none; }
+/* 卡片头：徽标紧跟昵称（往前移），不被两边 auto 边距顶到中间悬着；单标签仍靠右 */
+.note-card header .note-meta { margin-right: 0; }
 /* 未登录时首页的登录可见卡片：内容处只露一个可点的「仅登录可见」提示，点才弹登录框 */
 .gated-prompt { display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; background: none; border: 1px dashed var(--border); border-radius: var(--r-ctl); color: var(--muted); font-size: 14px; padding: 8px 12px; cursor: pointer; }
 .gated-prompt:hover { color: var(--accent); border-color: var(--accent); }
