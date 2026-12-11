@@ -179,7 +179,7 @@ function NotesAdmin() {
               <tr key={n.id}>
                 <td>{n.title || n.content.slice(0, 30)}</td>
                 <td>{n.author?.nickname}</td>
-                <td>{n.archived ? "归档" : n.visibility === "private" ? "私密" : "公开"}</td>
+                <td>{n.archived ? "归档" : n.visibility === "private" ? "私密" : n.visibility === "login" ? "登录可见" : "公开"}</td>
                 <td>{n.viewCount}</td>
                 <td>{fmtTime(n.createdAt)}</td>
                 <td>
