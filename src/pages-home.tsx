@@ -424,6 +424,7 @@ export function NoteDetail({ noteId, user, site, onBack, onEdit, onDeleted, focu
         <span>· {new Date(note.createdAt).toLocaleString("zh-CN")}</span>
         {note.pinned && <span className="badge badge-pin">置顶</span>}
         {note.visibility === "private" && <span className="badge">私密</span>}
+        {note.visibility === "login" && <span className="badge">登录可见</span>}
         {note.archived && <span className="badge">归档</span>}
         {note.tags.length === 1 && (
           <button type="button" className="chip head-tag-right" title={`按标签 #${note.tags[0]} 筛选`}

@@ -354,6 +354,7 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
           <span className="opt-label">可见性</span>
           <div className="seg">
             <button className={visibility === "public" ? "on" : ""} onClick={() => setVisibility("public")}>公开</button>
+            <button className={visibility === "login" ? "on" : ""} onClick={() => setVisibility("login")}>登录可见</button>
             <button className={visibility === "private" ? "on" : ""} onClick={() => setVisibility("private")}>私密</button>
           </div>
           <label className="check"><input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} /> 置顶</label>

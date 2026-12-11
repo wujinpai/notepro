@@ -635,7 +635,9 @@ async function visibleNote(req: Request, n: NoteRow): Promise<boolean> {
   if (!author || author.status !== "active") return false;
   if (n.visibility === "public" && !n.archived) return true;
   const me = await getSessionUser(req);
-  return !!me && (me.id === n.user_id || me.role === "admin");
+  if (!me) return false;
+  if (n.visibility === "login" && !n.archived) return true;
+  return me.id === n.user_id || me.role === "admin";
 }
 
 app.get("/api/notes", ah(async (req, res) => {
@@ -652,6 +654,7 @@ app.get("/api/notes", ah(async (req, res) => {
   // 过滤 + 分页 + 总数一次 rpc 解决（builder 没有 or/join/count，见 np_list_notes）
   const rows = (await must(getDb().rpc("np_list_notes", {
     p_user_id: mine ? me!.id : null,
+    p_viewer_id: me ? me.id : null,
     p_tag_like: tag ? `%"${escapeLike(tag)}"%` : "",
     p_q_like: q ? `%${escapeLike(q)}%` : "",
     p_date: date,
@@ -864,7 +867,7 @@ app.post("/api/notes", requireAuth, ah(async (req, res) => {
       user_id: u.id, title, content, tags: JSON.stringify(tags),
       weather: String(req.body?.weather || "").slice(0, 30),
       location: String(req.body?.location || "").slice(0, 60),
-      visibility: req.body?.visibility === "private" ? "private" : "public",
+      visibility: req.body?.visibility === "private" ? "private" : req.body?.visibility === "login" ? "login" : "public",
       pinned: req.body?.pinned ? 1 : 0, archived: req.body?.archived ? 1 : 0,
       allow_comments: req.body?.allowComments === false ? 0 : 1,
       created_at: now, updated_at: now, expires_at: expiresAt,
@@ -886,7 +889,7 @@ app.put("/api/notes/:id", requireAuth, ah(async (req, res) => {
       content: newContent, tags: JSON.stringify(tags),
       weather: String(req.body?.weather ?? n.weather).slice(0, 30),
       location: String(req.body?.location ?? n.location).slice(0, 60),
-      visibility: req.body?.visibility === "private" ? "private" : "public",
+      visibility: req.body?.visibility === "private" ? "private" : req.body?.visibility === "login" ? "login" : "public",
       pinned: req.body?.pinned ? 1 : 0, archived: req.body?.archived ? 1 : 0,
       allow_comments: req.body?.allowComments !== undefined ? (req.body.allowComments ? 1 : 0) : n.allow_comments,
       updated_at: Date.now(),
@@ -914,6 +917,7 @@ app.get("/api/me/notes", requireAuth, ah(async (req, res) => {
   let q = getDb().from("notes").select("*").eq("user_id", authedUser(req).id);
   if (f === "public") q = q.eq("visibility", "public").eq("archived", 0);
   if (f === "private") q = q.eq("visibility", "private").eq("archived", 0);
+  if (f === "login") q = q.eq("visibility", "login").eq("archived", 0);
   if (f === "archived") q = q.eq("archived", 1);
   const rows = (await must(q.order("pinned", { ascending: false }).order("created_at", { ascending: false }).limit(200))) as NoteRow[];
   ok(res, { notes: await notesJson(rows, false) });
@@ -947,7 +951,7 @@ app.get("/api/calendar", ah(async (req, res) => {
   const month = String(req.query.month || "");
   if (!/^\d{4}-\d{2}$/.test(month)) return fail(res, 400, "月份格式应为 YYYY-MM");
   const rows = (await must(getDb().rpc("np_calendar_counts", {
-    p_user_id: mine ? me!.id : null, p_month: month, p_tz: localTz(),
+    p_user_id: mine ? me!.id : null, p_month: month, p_tz: localTz(), p_viewer_id: me ? me.id : null,
   }))) as { day: string; cnt: number }[];
   ok(res, { days: Object.fromEntries(rows.map((r) => [r.day, Number(r.cnt)])) });
 }));
@@ -1153,10 +1157,12 @@ app.get("/api/users/:username", ah(async (req, res) => {
   if (!u || u.status !== "active") return fail(res, 404, "用户不存在");
   const page = Math.max(1, Number(req.query.page || 1));
   const size = Math.min(50, Math.max(1, Number(req.query.size || 20)));
-  // 总数：同样过滤条件，只取 id 计数
-  const countRows = (await must(getDb().from("notes").select("id").eq("user_id", u.id).eq("visibility", "public").eq("archived", 0))) as { id: number }[];
+  // 总数：同样过滤条件，只取 id 计数；登录用户另见该用户的登录可见笔记
+  const me = await getSessionUser(req);
+  const vis = me ? ["public", "login"] : ["public"];
+  const countRows = (await must(getDb().from("notes").select("id").eq("user_id", u.id).in("visibility", vis).eq("archived", 0))) as { id: number }[];
   const total = countRows.length;
-  const rows = (await must(getDb().from("notes").select("*").eq("user_id", u.id).eq("visibility", "public").eq("archived", 0)
+  const rows = (await must(getDb().from("notes").select("*").eq("user_id", u.id).in("visibility", vis).eq("archived", 0)
     .order("pinned", { ascending: false }).order("created_at", { ascending: false })
     .range((page - 1) * size, page * size - 1))) as NoteRow[];
   ok(res, {

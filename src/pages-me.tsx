@@ -301,7 +301,7 @@ function MyNotesTab({ site, onEditNote, onOpenNote }: { site: SiteInfo; onEditNo
     <div className="panel">
       <h3>我的笔记</h3>
       <div className="seg">
-        {[["all", "全部"], ["public", "公开"], ["private", "私密"], ["archived", "归档"]].map(([k, label]) => (
+        {[["all", "全部"], ["public", "公开"], ["login", "登录可见"], ["private", "私密"], ["archived", "归档"]].map(([k, label]) => (
           <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{label}</button>
         ))}
       </div>
@@ -318,7 +318,7 @@ function MyNotesTab({ site, onEditNote, onOpenNote }: { site: SiteInfo; onEditNo
               <span className="head-tags">{n.tags.map((t) => <span key={t} className="chip">#{t}</span>)}</span>
             )}
             {n.pinned && <span className="badge badge-pin">置顶</span>}
-            <span className="badge">{n.archived ? "归档" : n.visibility === "private" ? "私密" : "公开"}</span>
+            <span className="badge">{n.archived ? "归档" : n.visibility === "private" ? "私密" : n.visibility === "login" ? "登录可见" : "公开"}</span>
             <span className="muted tiny">{fmtTime(n.createdAt)}</span>
             {n.tags.length === 1 && <span className="chip head-tag-right">#{n.tags[0]}</span>}
           </div>

@@ -233,9 +233,14 @@ $$;
 --    （如 %"...“% / %关键词%；q 用 ILIKE，还原 SQLite LIKE 的 ASCII
 --    不区分大小写）。p_date 为 '' 或 YYYY-MM-DD（p_tz 时区下的日期）。
 --    total 为过滤后总数（每行重复带一份，无结果时应用层按 0 处理）。
+-- 2) 笔记列表：广场口径（公开 + 未归档 + 作者 active；登录用户另见登录可见）
+--    或该用户自己的未归档笔记。p_viewer_id 为当前登录用户 id（未登录传 NULL）。
+--    标签/搜索/日期过滤 + 分页 + 总数一次返回。
+--    注意：加参数后签名变了，须先 DROP 旧签名，否则会留下旧函数重载。
+DROP FUNCTION IF EXISTS np_list_notes(bigint, text, text, text, text, integer, integer);
 CREATE OR REPLACE FUNCTION np_list_notes(
   p_user_id bigint, p_tag_like text, p_q_like text, p_date text, p_tz text,
-  p_limit integer, p_offset integer
+  p_limit integer, p_offset integer, p_viewer_id bigint DEFAULT NULL
 ) RETURNS TABLE(
   total bigint, id bigint, user_id bigint, title text, content text, tags text,
   weather text, location text, visibility text, pinned integer, archived integer,
@@ -248,7 +253,8 @@ CREATE OR REPLACE FUNCTION np_list_notes(
   FROM notes n
   JOIN users u ON u.id = n.user_id
   WHERE ((p_user_id IS NOT NULL AND n.user_id = p_user_id AND n.archived = 0)
-         OR (p_user_id IS NULL AND n.visibility = 'public' AND n.archived = 0 AND u.status = 'active'))
+         OR (p_user_id IS NULL AND n.visibility = 'public' AND n.archived = 0 AND u.status = 'active')
+         OR (p_user_id IS NULL AND p_viewer_id IS NOT NULL AND n.visibility = 'login' AND n.archived = 0 AND u.status = 'active'))
     AND (p_tag_like = '' OR n.tags LIKE p_tag_like ESCAPE '\')
     AND (p_q_like = '' OR n.title ILIKE p_q_like ESCAPE '\' OR n.content ILIKE p_q_like ESCAPE '\')
     AND (p_date = '' OR to_char(to_timestamp(n.created_at / 1000.0) AT TIME ZONE p_tz, 'YYYY-MM-DD') = p_date)
@@ -257,9 +263,11 @@ CREATE OR REPLACE FUNCTION np_list_notes(
 $$;
 
 -- 3) 日历按月统计：某月每天的笔记数。
---    p_user_id 为 NULL = 广场口径（公开 + 未归档 + 作者 active），
+--    p_user_id 为 NULL = 广场口径（公开 + 未归档 + 作者 active；登录用户另见登录可见），
 --    非 NULL = 该用户自己的未归档笔记。月份格式 YYYY-MM（p_tz 时区）。
-CREATE OR REPLACE FUNCTION np_calendar_counts(p_user_id bigint, p_month text, p_tz text)
+--    注意：加参数后签名变了，须先 DROP 旧签名，否则会留下旧函数重载。
+DROP FUNCTION IF EXISTS np_calendar_counts(bigint, text, text);
+CREATE OR REPLACE FUNCTION np_calendar_counts(p_user_id bigint, p_month text, p_tz text, p_viewer_id bigint DEFAULT NULL)
 RETURNS TABLE(day text, cnt bigint) LANGUAGE sql STABLE AS $$
   SELECT to_char(to_timestamp(n.created_at / 1000.0) AT TIME ZONE p_tz, 'YYYY-MM-DD') AS day,
          COUNT(*) AS cnt
@@ -268,7 +276,8 @@ RETURNS TABLE(day text, cnt bigint) LANGUAGE sql STABLE AS $$
   WHERE n.archived = 0
     AND to_char(to_timestamp(n.created_at / 1000.0) AT TIME ZONE p_tz, 'YYYY-MM') = p_month
     AND ((p_user_id IS NOT NULL AND n.user_id = p_user_id)
-         OR (p_user_id IS NULL AND n.visibility = 'public' AND u.status = 'active'))
+         OR (p_user_id IS NULL AND n.visibility = 'public' AND u.status = 'active')
+         OR (p_user_id IS NULL AND p_viewer_id IS NOT NULL AND n.visibility = 'login' AND u.status = 'active'))
   GROUP BY 1
   ORDER BY 1;
 $$;
