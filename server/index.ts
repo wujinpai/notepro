@@ -663,16 +663,12 @@ app.get("/api/notes", ah(async (req, res) => {
     p_offset: (page - 1) * size,
   }))) as (NoteRow & { total: number })[];
   const total = rows.length ? Number(rows[0].total) : 0;
-  const notes = await notesJson(rows);
-  if (!me) {
-    // 未登录：登录可见的笔记只露个卡片（作者/时间），标题/正文/标签/天气位置一律抹掉，点卡片上的提示再登录
-    for (const n of notes) {
-      if (n.visibility === "login") {
-        n.title = ""; n.content = ""; n.tags = []; n.weather = ""; n.location = "";
-        n.gated = true;
-      }
-    }
-  }
+  // 未登录：登录可见的笔记只露个卡片（作者/时间），标题/正文/标签/天气位置一律抹掉，点卡片上的提示再登录
+  const notes = (await notesJson(rows)).map((n) =>
+    !me && n.visibility === "login"
+      ? { ...n, title: "", content: "", tags: [] as string[], weather: "", location: "", gated: true }
+      : n,
+  );
   ok(res, { notes, total, page, size });
 }));
 app.get("/api/notes/:id", ah(async (req, res) => {
