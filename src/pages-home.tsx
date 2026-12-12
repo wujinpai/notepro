@@ -49,6 +49,27 @@ export function Calendar({ month, days, selected, onMonth, onSelect }: {
 let feedCache: { key: string; notes: NoteInfo[]; total: number } | null = null;
 const feedKey = (page: number, tag: string, q: string, date: string, authed: string) => `${page}|${tag}|${q}|${date}|${authed}`;
 
+// 首页默认视图持久缓存：下次打开站点先瞬间渲染上次内容，后台静默刷新，
+// 不用等云函数冷启动 + 接口回来才出内容（骨架屏只在真没缓存时出现）
+const FEED_LS_KEY = "np-feed-cache";
+function persistFeed(notes: NoteInfo[], total: number) {
+  try { localStorage.setItem(FEED_LS_KEY, JSON.stringify({ notes, total, ts: Date.now() })); } catch { /* 配额满等忽略 */ }
+}
+function readPersistedFeed(): { notes: NoteInfo[]; total: number } | null {
+  try {
+    const raw = localStorage.getItem(FEED_LS_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw) as { notes?: NoteInfo[]; total?: number; ts?: number };
+    if (!Array.isArray(d.notes) || !d.ts || Date.now() - d.ts > 7 * 86400000) return null;
+    // 登录态还没确认：登录可见笔记先抹成门禁卡片（与服务端未登录口径一致），
+    // 接口回来确认登录后再换成正文，避免未登录时露出登录可见内容
+    const notes = d.notes.map((n) => n.visibility === "login" && !n.gated
+      ? { ...n, title: "", content: "", tags: [] as string[], weather: "", location: "", gated: true }
+      : n);
+    return { notes, total: d.total ?? notes.length };
+  } catch { return null; }
+}
+
 export function HomePage({ user, site, onOpenNote, onComment, onLoginRequest, q, onSearch, tag, onTag, date, onDate, month, onMonth, days, tags, onListSettled }: {  user: UserInfo | null; site: SiteInfo; onOpenNote: (n: NoteInfo) => void;
   onComment: (n: NoteInfo) => void;
   // 未登录时点门禁卡片的「仅登录可见」才弹登录框（不自动弹）
@@ -63,20 +84,23 @@ export function HomePage({ user, site, onOpenNote, onComment, onLoginRequest, q,
 }) {
   const [page, setPage] = useState(1);
   const key = feedKey(page, tag, q, date, user ? "1" : "0");
-  // 挂载瞬间：筛选一致且有缓存 → 直接渲染缓存（从详情页返回不闪），再静默刷新
+  // 挂载瞬间：筛选一致且有内存缓存 → 直接渲染缓存（从详情页返回不闪），再静默刷新；
+  // 刚打开站点内存缓存为空时，默认视图读上次持久化的内容秒开，同样后台静默刷新
   const cached = feedCache && feedCache.key === key ? feedCache : null;
-  const [notes, setNotes] = useState<NoteInfo[]>(() => cached?.notes ?? []);
-  const [total, setTotal] = useState<number>(() => cached?.total ?? 0);
-  const [loading, setLoading] = useState<boolean>(() => !cached); // 有缓存时不显示骨架
+  const [persisted] = useState(() => (!cached && !tag && !q && !date ? readPersistedFeed() : null));
+  const initial = cached ?? persisted;
+  const [notes, setNotes] = useState<NoteInfo[]>(() => initial?.notes ?? []);
+  const [total, setTotal] = useState<number>(() => initial?.total ?? 0);
+  const [loading, setLoading] = useState<boolean>(() => !initial); // 有缓存时不显示骨架
   // 当前筛选是否已有一次成功的请求结论（缓存也算）：只有它为真且 0 条时，才显示「暂无笔记」
-  const [settled, setSettled] = useState<boolean>(() => !!cached);
+  const [settled, setSettled] = useState<boolean>(() => !!initial);
   const [errMsg, setErrMsg] = useState("");
   const reqRef = useRef(0);
   const keyRef = useRef(key);
   keyRef.current = key;
   const filterRef = useRef(`${tag}|${q}|${date}`);
   const firstRunRef = useRef(true);
-  const initCachedRef = useRef(!!cached);
+  const initCachedRef = useRef(!!initial);
 
   const load = useCallback(async (silent: boolean) => {
     const k = keyRef.current;
@@ -99,6 +123,8 @@ export function HomePage({ user, site, onOpenNote, onComment, onLoginRequest, q,
       if (id !== reqRef.current || keyRef.current !== k) return;
       setNotes(d.notes); setTotal(d.total); setSettled(true); setErrMsg("");
       feedCache = { key: k, notes: d.notes, total: d.total };
+      // 默认视图顺手持久化，下次打开站点秒开（登录可见正文在读回时会被抹成门禁卡片）
+      if (page === 1 && !tag && !q && !date) persistFeed(d.notes, d.total);
     } catch {
       if (id !== reqRef.current || keyRef.current !== k) return;
       // 失败不清空页面：保留旧列表（若有），只给行内提示

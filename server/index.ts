@@ -619,15 +619,16 @@ function noteJson(n: NoteRow, author?: UserRow, commentCount = 0) {
     author: author ? { id: author.id, username: author.username, nickname: author.nickname || author.username, avatar: author.avatar } : null,
   };
 }
-// 批量取作者 + 评论数，避免列表页逐篇查库（作者一次 in 查询，评论数一次 rpc）
+// 批量取作者 + 评论数，避免列表页逐篇查库（作者一次 in 查询，评论数一次 rpc；两者并行）
 async function notesJson(rows: NoteRow[], withAuthor = true) {
-  const authors = new Map<number, UserRow>();
-  if (withAuthor && rows.length) {
-    const ids = [...new Set(rows.map((n) => n.user_id))];
-    const users = (await must(getDb().from("users").select("*").in("id", ids))) as UserRow[];
-    for (const u of users) authors.set(u.id, u);
-  }
-  const counts = await commentCounts(rows.map((n) => n.id));
+  const [users, counts] = await Promise.all([
+    (async (): Promise<UserRow[]> => {
+      if (!withAuthor || !rows.length) return [];
+      return (await must(getDb().from("users").select("*").in("id", [...new Set(rows.map((n) => n.user_id))]))) as UserRow[];
+    })(),
+    commentCounts(rows.map((n) => n.id)),
+  ]);
+  const authors = new Map(users.map((u) => [u.id, u]));
   return rows.map((n) => noteJson(n, withAuthor ? authors.get(n.user_id) : undefined, counts.get(n.id) ?? 0));
 }
 async function visibleNote(req: Request, n: NoteRow): Promise<boolean> {
