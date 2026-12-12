@@ -112,20 +112,16 @@ export async function setSetting(key: string, value: string): Promise<void> {
   await must(getDb().from("settings").upsert({ key, value }));
 }
 
-// ---------- 限流（固定窗口，进程内 Map 的 PG 版；多实例共享计数） ----------
+// ---------- 限流（固定窗口，PG 原子递增；多实例共享计数且并发不失效） ----------
 // 返回 true = 本次请求放行，false = 超限。窗口起始时间到即重置计数。
+// 原子性靠 np_rate_limit 单语句 INSERT ... ON CONFLICT DO UPDATE（见 db/pg-schema.sql）；
+// 旧版先读再更新，并发请求会读到同一计数绕过限制。语义微调：超限请求也计入计数
+// （窗口结束时间不变，到点照样重置），防持续锤击。
 export async function checkRateLimit(key: string, limit: number, windowSec: number): Promise<boolean> {
-  const now = Date.now();
-  const row = (await must(
-    getDb().from("rate_limits").select("count,window_start").eq("key", key).maybeSingle(),
-  )) as RateLimitRow | null;
-  if (!row || row.window_start + windowSec * 1000 <= now) {
-    await must(getDb().from("rate_limits").upsert({ key, count: 1, window_start: now }));
-    return true;
-  }
-  if (row.count >= limit) return false;
-  await must(getDb().from("rate_limits").update({ count: row.count + 1 }).eq("key", key));
-  return true;
+  const rows = (await must(
+    getDb().rpc("np_rate_limit", { p_key: key, p_limit: limit, p_window_sec: windowSec }),
+  )) as { allowed: boolean }[];
+  return !!rows[0]?.allowed;
 }
 
 // ---------- 到期笔记删除 ----------

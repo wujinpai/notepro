@@ -255,6 +255,7 @@ CREATE OR REPLACE FUNCTION np_list_notes(
   WHERE ((p_user_id IS NOT NULL AND n.user_id = p_user_id AND n.archived = 0)
          OR (p_user_id IS NULL AND n.visibility = 'public' AND n.archived = 0 AND u.status = 'active')
          OR (p_user_id IS NULL AND n.visibility = 'login' AND n.archived = 0 AND u.status = 'active'))
+    AND (n.expires_at IS NULL OR n.expires_at > floor(extract(epoch from now()) * 1000)::bigint)
     AND (p_tag_like = '' OR n.tags LIKE p_tag_like ESCAPE '\')
     AND (p_q_like = '' OR n.title ILIKE p_q_like ESCAPE '\' OR n.content ILIKE p_q_like ESCAPE '\')
     AND (p_date = '' OR to_char(to_timestamp(n.created_at / 1000.0) AT TIME ZONE p_tz, 'YYYY-MM-DD') = p_date)
@@ -274,6 +275,7 @@ RETURNS TABLE(day text, cnt bigint) LANGUAGE sql STABLE AS $$
   FROM notes n
   JOIN users u ON u.id = n.user_id
   WHERE n.archived = 0
+    AND (n.expires_at IS NULL OR n.expires_at > floor(extract(epoch from now()) * 1000)::bigint)
     AND to_char(to_timestamp(n.created_at / 1000.0) AT TIME ZONE p_tz, 'YYYY-MM') = p_month
     AND ((p_user_id IS NOT NULL AND n.user_id = p_user_id)
          OR (p_user_id IS NULL AND n.visibility = 'public' AND u.status = 'active')
@@ -362,4 +364,25 @@ BEGIN
     PERFORM setval(pg_get_serial_sequence(tbl, 'id'), GREATEST(max_id, 1), max_id > 0);
   END LOOP;
 END;
+$$;
+
+-- 9) 限流原子递增：固定窗口，单语句 INSERT ... ON CONFLICT DO UPDATE，
+--    并发请求不会读到同一计数绕过限制（旧版先读再更新有竞态）。
+--    超限请求也计入计数（窗口结束时间不变，到点照样重置）。
+CREATE OR REPLACE FUNCTION np_rate_limit(p_key text, p_limit integer, p_window_sec integer)
+RETURNS TABLE(allowed boolean) LANGUAGE sql AS $$
+  WITH up AS (
+    INSERT INTO rate_limits(key, count, window_start)
+    VALUES (p_key, 1, floor(extract(epoch from now()) * 1000)::bigint)
+    ON CONFLICT (key) DO UPDATE SET
+      count = CASE WHEN rate_limits.window_start + p_window_sec::bigint * 1000
+                        <= floor(extract(epoch from now()) * 1000)::bigint
+                   THEN 1 ELSE rate_limits.count + 1 END,
+      window_start = CASE WHEN rate_limits.window_start + p_window_sec::bigint * 1000
+                               <= floor(extract(epoch from now()) * 1000)::bigint
+                          THEN floor(extract(epoch from now()) * 1000)::bigint
+                          ELSE rate_limits.window_start END
+    RETURNING count
+  )
+  SELECT count <= p_limit FROM up;
 $$;

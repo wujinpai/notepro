@@ -210,7 +210,7 @@ app.post("/api/auth/register", rateLimit(20, 60_000, "register"), ah(async (req,
     throw e;
   }
   const user = (await getUserById(uid))!;
-  setSessionCookie(res, await createSession(req, user.id));
+  setSessionCookie(req, res, await createSession(req, user.id));
   ok(res, { user: publicUser(user, true) });
 }));
 
@@ -222,11 +222,11 @@ app.post("/api/auth/login", rateLimit(30, 60_000, "login"), ah(async (req, res) 
   const user = account.includes("@") ? await getUserByEmail(account.toLowerCase()) : await getUserByUsername(account);
   if (!user || !verifyPassword(password, user.password_hash)) return fail(res, 401, "账号或密码不正确");
   if (user.status !== "active") return fail(res, 403, "账号已被禁用，请联系管理员");
-  setSessionCookie(res, await createSession(req, user.id));
+  setSessionCookie(req, res, await createSession(req, user.id));
   ok(res, { user: publicUser(user, true) });
 }));
 
-app.post("/api/auth/logout", ah(async (req, res) => { await destroySession(req); clearSessionCookie(res); ok(res); }));
+app.post("/api/auth/logout", ah(async (req, res) => { await destroySession(req); clearSessionCookie(req, res); ok(res); }));
 
 app.post("/api/auth/reset-password", rateLimit(20, 60_000, "reset"), ah(async (req, res) => {
   if (!(await needTicket(req, res))) return;
@@ -369,7 +369,7 @@ app.get("/api/auth/oauth/:provider/callback", ah(async (req, res) => {
       }));
     }
     if (user.status !== "active") return oauthErrorPage(res, "账号已被禁用", ["该账号已被管理员禁用，请联系管理员。"]);
-    setSessionCookie(res, await createSession(req, user.id));
+    setSessionCookie(req, res, await createSession(req, user.id));
     console.log(`[oauth] ok provider=${p} user=${user.id} bind=${state.bind ? 1 : 0}`);
     return res.redirect("/?oauth=ok");
   } catch (e) {
@@ -631,7 +631,11 @@ async function notesJson(rows: NoteRow[], withAuthor = true) {
   const authors = new Map(users.map((u) => [u.id, u]));
   return rows.map((n) => noteJson(n, withAuthor ? authors.get(n.user_id) : undefined, counts.get(n.id) ?? 0));
 }
+// 到期即失效：读路径一律过滤已过期笔记，不等清理任务删行（清理仍负责删行+图片）
+const isExpiredNote = (n: { expires_at: number | null }) => !!n.expires_at && n.expires_at <= Date.now();
+
 async function visibleNote(req: Request, n: NoteRow): Promise<boolean> {
+  if (isExpiredNote(n)) return false;
   const author = await getUserById(n.user_id);
   if (!author || author.status !== "active") return false;
   if (n.visibility === "public" && !n.archived) return true;
@@ -696,7 +700,7 @@ function bumpViews(noteId: number) {
 app.get("/api/public/notes/:id", ah(async (req, res) => {
   const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
   const author = n ? await getUserById(n.user_id) : undefined;
-  if (!n || n.visibility !== "public" || n.archived || !author || author.status !== "active") {
+  if (!n || isExpiredNote(n) || n.visibility !== "public" || n.archived || !author || author.status !== "active") {
     return fail(res, 404, "笔记不存在或不可见");
   }
   if (req.query.view === "1") bumpViews(n.id);
@@ -707,16 +711,17 @@ app.get("/api/public/notes/:id", ah(async (req, res) => {
 app.get("/sitemap.xml", ah(async (req, res) => {
   const origin = await siteOrigin(req);
   const rows = (await must(
-    getDb().from("notes").select("id,user_id,updated_at")
+    getDb().from("notes").select("id,user_id,updated_at,expires_at")
       .eq("visibility", "public").eq("archived", 0)
       .order("updated_at", { ascending: false }),
-  )) as { id: number; user_id: number; updated_at: number }[];
-  // builder 没有 join：作者状态在 JS 里拼（只取涉及到的用户）
-  const uids = [...new Set(rows.map((r) => r.user_id))];
+  )) as { id: number; user_id: number; updated_at: number; expires_at: number | null }[];
+  // builder 没有 join：作者状态在 JS 里拼（只取涉及到的用户）；已过期的一并滤掉
+  const live = rows.filter((r) => !isExpiredNote(r));
+  const uids = [...new Set(live.map((r) => r.user_id))];
   const active = uids.length
     ? new Set(((await must(getDb().from("users").select("id").in("id", uids).eq("status", "active"))) as { id: number }[]).map((u) => u.id))
     : new Set<number>();
-  const urls = rows.filter((r) => active.has(r.user_id)).map((r) => {
+  const urls = live.filter((r) => active.has(r.user_id)).map((r) => {
     const d = new Date(r.updated_at);
     const lastmod = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     return `  <url><loc>${escAttr(`${origin}/n/${r.id}`)}</loc><lastmod>${lastmod}</lastmod></url>`;
@@ -760,7 +765,7 @@ app.get("/api/share/:token", ah(async (req, res) => {
   const token = String(req.params.token || "");
   if (!token) return fail(res, 404, "链接不存在或已失效");
   const n = (await must(getDb().from("notes").select("*").eq("share_token", token).maybeSingle())) as NoteRow | null;
-  if (!n) return fail(res, 404, "链接不存在或已失效");
+  if (!n || isExpiredNote(n)) return fail(res, 404, "链接不存在或已失效");
   const author = await getUserById(n.user_id);
   if (!author || author.status !== "active") return fail(res, 404, "链接不存在或已失效");
   // 登录可见的笔记：分享链接也须登录后才能看，token 本身不是凭证；
@@ -943,19 +948,21 @@ app.get("/api/tags", ah(async (req, res) => {
   const mine = req.query.mine === "1" && me;
   let rows: { tags: string; user_id?: number }[];
   if (mine) {
-    rows = (await must(
-      getDb().from("notes").select("tags").eq("user_id", me!.id).eq("archived", 0),
-    )) as { tags: string }[];
+    const mineRows = (await must(
+      getDb().from("notes").select("tags,expires_at").eq("user_id", me!.id).eq("archived", 0),
+    )) as { tags: string; expires_at: number | null }[];
+    rows = mineRows.filter((r) => !isExpiredNote(r));
   } else {
     // builder 没有 join：作者状态在 JS 里拼（只取涉及到的用户）
     const notes = (await must(
-      getDb().from("notes").select("user_id,tags").eq("visibility", "public").eq("archived", 0),
-    )) as { user_id: number; tags: string }[];
-    const uids = [...new Set(notes.map((n) => n.user_id))];
+      getDb().from("notes").select("user_id,tags,expires_at").eq("visibility", "public").eq("archived", 0),
+    )) as { user_id: number; tags: string; expires_at: number | null }[];
+    const live = notes.filter((n) => !isExpiredNote(n));
+    const uids = [...new Set(live.map((n) => n.user_id))];
     const active = uids.length
       ? new Set(((await must(getDb().from("users").select("id").in("id", uids).eq("status", "active"))) as { id: number }[]).map((u) => u.id))
       : new Set<number>();
-    rows = notes.filter((n) => active.has(n.user_id));
+    rows = live.filter((n) => active.has(n.user_id));
   }
   const counts = new Map<string, number>();
   for (const r of rows) for (const t of JSON.parse(r.tags || "[]") as string[]) counts.set(t, (counts.get(t) || 0) + 1);
@@ -1048,8 +1055,26 @@ app.delete("/api/admin/users/:id", requireAdmin, ah(async (req, res) => {
     const admins = (await must(getDb().from("users").select("id").eq("role", "admin").limit(2))) as { id: number }[];
     if (admins.length <= 1) return fail(res, 400, "不能删除最后一个管理员");
   }
-  const files = (await must(getDb().from("media").select("path").eq("user_id", target.id))) as { path: string }[];
+  // 级联清理该用户全部数据（表间无外键级联，逐表删；否则笔记/私信/绑定/会话全成孤儿）
+  const userNotes = (await must(getDb().from("notes").select("id,content").eq("user_id", target.id))) as { id: number; content: string }[];
+  const noteIds = userNotes.map((n) => n.id);
+  const noteImgUrls = userNotes.flatMap((n) => imgbedUrlsOf(n.content));
+  if (noteIds.length) await must(getDb().from("comments").delete().in("note_id", noteIds));
   await must(getDb().from("comments").delete().eq("user_id", target.id));
+  await must(getDb().from("notes").delete().eq("user_id", target.id));
+  const threads = (await must(getDb().from("dm_threads").select("id,user_a,user_b"))) as { id: number; user_a: number; user_b: number }[];
+  const threadIds = threads.filter((t) => t.user_a === target.id || t.user_b === target.id).map((t) => t.id);
+  if (threadIds.length) {
+    await must(getDb().from("dm_messages").delete().in("thread_id", threadIds));
+    await must(getDb().from("dm_threads").delete().in("id", threadIds));
+  }
+  await must(getDb().from("dm_messages").delete().eq("sender_id", target.id));
+  await must(getDb().from("oauth_accounts").delete().eq("user_id", target.id));
+  await must(getDb().from("sessions").delete().eq("user_id", target.id));
+  await must(getDb().from("sso_codes").delete().eq("user_id", target.id));
+  if (target.email) await must(getDb().from("email_codes").delete().eq("email", target.email));
+  await must(getDb().from("invite_codes").update({ used_by: null }).eq("used_by", target.id));
+  const files = (await must(getDb().from("media").select("path").eq("user_id", target.id))) as { path: string }[];
   await must(getDb().from("users").delete().eq("id", target.id));
   // 该用户的图床文件尽力删（按 path 拼直链；旧 /uploads 本地路径跳过，文件早已不在）；
   // 头像 Blob 尽力删；失败只记日志。media 行一并清掉。
@@ -1061,6 +1086,8 @@ app.delete("/api/admin/users/:id", requireAdmin, ah(async (req, res) => {
   const avatarKey = target.avatar ? blobKeyOf(target.avatar, AVATAR_PREFIX) : null;
   if (avatarKey) await deleteBlobQuietly(`avatars/${avatarKey}`);
   await must(getDb().from("media").delete().eq("user_id", target.id));
+  // 笔记正文里的图片：笔记已删，无其他引用时连图床文件一起清
+  if (noteImgUrls.length) await cleanupOrphanedImages(noteImgUrls);
   ok(res);
 }));
 app.get("/api/admin/notes", requireAdmin, ah(async (_req, res) => {
@@ -1176,11 +1203,12 @@ app.get("/api/users/:username", ah(async (req, res) => {
   // 总数：同样过滤条件，只取 id 计数；登录用户另见该用户的登录可见笔记
   const me = await getSessionUser(req);
   const vis = me ? ["public", "login"] : ["public"];
-  const countRows = (await must(getDb().from("notes").select("id").eq("user_id", u.id).in("visibility", vis).eq("archived", 0))) as { id: number }[];
-  const total = countRows.length;
-  const rows = (await must(getDb().from("notes").select("*").eq("user_id", u.id).in("visibility", vis).eq("archived", 0)
+  const countRows = (await must(getDb().from("notes").select("id,expires_at").eq("user_id", u.id).in("visibility", vis).eq("archived", 0))) as { id: number; expires_at: number | null }[];
+  const total = countRows.filter((r) => !isExpiredNote(r)).length;
+  const pageRows = (await must(getDb().from("notes").select("*").eq("user_id", u.id).in("visibility", vis).eq("archived", 0)
     .order("pinned", { ascending: false }).order("created_at", { ascending: false })
     .range((page - 1) * size, page * size - 1))) as NoteRow[];
+  const rows = pageRows.filter((n) => !isExpiredNote(n));
   ok(res, {
     user: { id: u.id, username: u.username, nickname: u.nickname || u.username, avatar: u.avatar, signature: u.signature, createdAt: u.created_at },
     notes: await notesJson(rows, true),
@@ -1509,22 +1537,23 @@ app.put("/api/admin/sso", requireAdmin, ah(async (req, res) => {
 app.get("/api/health", (_req, res) => ok(res, { time: Date.now() }));
 
 // ---------- 数据备份（导出/恢复，仅管理员） ----------
-// 导出走一次性 token（60 秒有效，用后即焚）防盗链；恢复需二次确认（前端弹窗）。
+// 导出走短期签名 token（60 秒有效）防盗链；恢复需二次确认（前端弹窗）。
 // 与旧版不同：备份是 JSON（全表 select + upsert 导入），不再是 SQLite 文件；
 // 导入为合并语义（备份里没有的行不会被删除），且恢复后立即生效、无需重启。
 // 注意：云函数请求体上限 6MB，超大库的恢复文件传不上去（见交接）；
 // 恢复前请先导一份当前备份留底——PG 模式下不再自动写 data/backups。
-const backupTokens = new Map<string, number>();
+// 导出走短期签名 token（60 秒有效）防盗链；无状态签名，任意云函数实例都能验，
+// 不再存进程内存（多实例下生成与下载落在不同实例会认不出令牌）。
+// 代价：60 秒内可重复使用（旧版用后即焚），窗口极短且仅管理员能生成，可接受。
 app.post("/api/admin/backup/token", requireAdmin, (_req, res) => {
-  const token = randomToken(24);
-  backupTokens.set(token, Date.now() + 60_000);
+  const token = signPayload({ purpose: "backup-download", exp: Date.now() + 60_000 });
   ok(res, { token });
 });
 app.get("/api/admin/backup/download", ah(async (req, res) => {
-  const token = String(req.query.token || "");
-  const exp = backupTokens.get(token);
-  backupTokens.delete(token);
-  if (!exp || exp < Date.now()) return fail(res, 403, "下载凭证无效或已过期，请重新点击导出");
+  const p = verifyPayload<{ purpose?: string; exp?: number }>(String(req.query.token || ""));
+  if (!p || p.purpose !== "backup-download" || !p.exp || p.exp < Date.now()) {
+    return fail(res, 403, "下载凭证无效或已过期，请重新点击导出");
+  }
   const data = await exportAllTables();
   const t = new Date();
   const stamp = `${t.getFullYear()}${String(t.getMonth() + 1).padStart(2, "0")}${String(t.getDate()).padStart(2, "0")}-${String(t.getHours()).padStart(2, "0")}${String(t.getMinutes()).padStart(2, "0")}${String(t.getSeconds()).padStart(2, "0")}`;

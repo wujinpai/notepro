@@ -60,11 +60,16 @@ export function parseCookies(req: Request): Record<string, string> {
   }
   return out;
 }
-export function setSessionCookie(res: Response, token: string) {
-  res.setHeader("Set-Cookie", `np_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}`);
+// HTTPS 下给会话 Cookie 加 Secure，防 HTTP 回落时被带出；本地 http 开发不加，免得登不上
+function cookieSecure(req: Request): string {
+  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+  return proto === "https" || req.secure ? "; Secure" : "";
 }
-export function clearSessionCookie(res: Response) {
-  res.setHeader("Set-Cookie", "np_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+export function setSessionCookie(req: Request, res: Response, token: string) {
+  res.setHeader("Set-Cookie", `np_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}${cookieSecure(req)}`);
+}
+export function clearSessionCookie(req: Request, res: Response) {
+  res.setHeader("Set-Cookie", `np_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${cookieSecure(req)}`);
 }
 export async function getSessionUser(req: Request): Promise<UserRow | null> {
   const token = parseCookies(req)["np_session"];
