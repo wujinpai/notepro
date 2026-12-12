@@ -55,18 +55,20 @@ const FEED_LS_KEY = "np-feed-cache";
 function persistFeed(notes: NoteInfo[], total: number) {
   try { localStorage.setItem(FEED_LS_KEY, JSON.stringify({ notes, total, ts: Date.now() })); } catch { /* 配额满等忽略 */ }
 }
+// 登录态未确认/已退出时，把登录可见笔记抹成门禁卡片（与服务端未登录口径一致）
+const gateLoginNotes = (notes: NoteInfo[]): NoteInfo[] =>
+  notes.map((n) => n.visibility === "login" && !n.gated
+    ? { ...n, title: "", content: "", tags: [] as string[], weather: "", location: "", gated: true }
+    : n);
+
 function readPersistedFeed(): { notes: NoteInfo[]; total: number } | null {
   try {
     const raw = localStorage.getItem(FEED_LS_KEY);
     if (!raw) return null;
     const d = JSON.parse(raw) as { notes?: NoteInfo[]; total?: number; ts?: number };
     if (!Array.isArray(d.notes) || !d.ts || Date.now() - d.ts > 7 * 86400000) return null;
-    // 登录态还没确认：登录可见笔记先抹成门禁卡片（与服务端未登录口径一致），
-    // 接口回来确认登录后再换成正文，避免未登录时露出登录可见内容
-    const notes = d.notes.map((n) => n.visibility === "login" && !n.gated
-      ? { ...n, title: "", content: "", tags: [] as string[], weather: "", location: "", gated: true }
-      : n);
-    return { notes, total: d.total ?? notes.length };
+    // 登录态还没确认：登录可见先按门禁卡片渲染，接口回来确认登录后再换正文
+    return { notes: gateLoginNotes(d.notes), total: d.total ?? d.notes.length };
   } catch { return null; }
 }
 
@@ -137,6 +139,11 @@ export function HomePage({ user, site, onOpenNote, onComment, onLoginRequest, q,
 
   // 搜索词/标签/日期任一过滤变化时回第一页（含抽屉在非首页设置后带回的过滤）
   useEffect(() => { setPage(1); }, [q, tag, date]);
+  // 退出登录瞬间先把登录可见抹成门禁卡片，不等接口回来，避免正文在屏幕上多停几秒
+  useEffect(() => {
+    if (user) return;
+    setNotes((prev) => (prev.some((n) => n.visibility === "login" && !n.gated) ? gateLoginNotes(prev) : prev));
+  }, [user]);
   useEffect(() => {
     // 首次挂载且命中缓存：瞬间渲染缓存，后台静默刷新，不闪骨架/空态
     const silent = firstRunRef.current && initCachedRef.current;
