@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtExpiry, fmtTime, type CommentInfo, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
-import { Avatar, Lightbox, LocationBadge, NoteCard, PlaneIcon, SearchIcon, ShareDialog, WeatherBadge, imageHit, useNow } from "./components";
+import { Avatar, Lightbox, LocationBadge, NoteCard, PlaneIcon, SearchIcon, ShareDialog, WeatherBadge, confirmDialog, imageHit, useNow } from "./components";
 import { renderMarkdown, renderMarkdownTextOnly } from "./md";
 
 export function Calendar({ month, days, selected, onMonth, onSelect }: {
@@ -426,7 +426,7 @@ export function NoteDetail({ noteId, user, site, onBack, onEdit, onDeleted, focu
   if (!note) return <div className="empty">加载中…</div>;
   const mine = user && (user.id === note.userId || user.role === "admin");
   const del = async () => {
-    if (!confirm("确定删除这篇笔记？")) return;
+    if (!(await confirmDialog("确定删除这篇笔记？", { danger: true, confirmText: "删除" }))) return;
     await api.del(`/api/notes/${note.id}`);
     onDeleted();
   };
@@ -529,7 +529,7 @@ function CommentsSection({ note, user, focus, onAuthRequest }: {
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   const del = async (c: CommentInfo) => {
-    if (!confirm("确定删除这条评论？")) return;
+    if (!(await confirmDialog("确定删除这条评论？", { danger: true, confirmText: "删除" }))) return;
     try { await api.del(`/api/comments/${c.id}`); setComments((cs) => cs.filter((x) => x.id !== c.id)); }
     catch (e) { setErr((e as Error).message); }
   };

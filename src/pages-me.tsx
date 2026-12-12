@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtTime, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
-import { Avatar, Lightbox, LocationBadge, Modal, PlaneIcon, ShareDialog, SliderVerifyModal, WeatherBadge, imageHit } from "./components";
+import { Avatar, Lightbox, LocationBadge, Modal, PlaneIcon, ShareDialog, SliderVerifyModal, WeatherBadge, alertDialog, confirmDialog, imageHit } from "./components";
 import { renderMarkdown } from "./md";
 import { AdminPage } from "./pages-admin";
 
@@ -293,7 +293,7 @@ function MyNotesTab({ site, onEditNote, onOpenNote }: { site: SiteInfo; onEditNo
     load();
   };
   const del = async (n: NoteInfo) => {
-    if (!confirm("确定删除这篇笔记？")) return;
+    if (!(await confirmDialog("确定删除这篇笔记？", { danger: true, confirmText: "删除" }))) return;
     await api.del(`/api/notes/${n.id}`);
     load();
   };
@@ -358,8 +358,8 @@ function AccountsTab({ site }: { site: SiteInfo }) {
   useEffect(() => { load(); }, [load]);
   const providers = [{ key: "github", label: "GitHub" }, { key: "qq", label: "QQ" }];
   const unbind = async (p: string) => {
-    if (!confirm(`解绑 ${p === "github" ? "GitHub" : "QQ"} 账号？`)) return;
-    try { await api.del(`/api/me/oauth/${p}`); load(); } catch (e) { alert((e as Error).message); }
+    if (!(await confirmDialog(`解绑 ${p === "github" ? "GitHub" : "QQ"} 账号？`, { danger: true, confirmText: "解绑" }))) return;
+    try { await api.del(`/api/me/oauth/${p}`); load(); } catch (e) { void alertDialog((e as Error).message); }
   };
   return (
     <div className="panel">

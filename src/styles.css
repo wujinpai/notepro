@@ -402,6 +402,14 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .modal-head h3 { font-size: 17px; }
 .modal-body { padding: 12px 18px 16px; display: flex; flex-direction: column; gap: 12px; }
 
+/* 站内确认弹窗 */
+.confirm-overlay { align-items: center; z-index: 120; }
+.confirm-panel { max-width: 360px; padding: 20px 18px 16px; }
+.confirm-msg { margin: 0 0 18px; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.btn-danger-solid { background: var(--red); border-color: var(--red); color: #fff; }
+.btn-danger-solid:hover { filter: brightness(1.08); }
+
 /* 分享弹窗与独立分享页 */
 .share-link-row { display: flex; gap: 8px; }
 .share-link-row input { flex: 1; min-width: 0; }

@@ -236,6 +236,63 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   );
 }
 
+// ---------- 站内确认弹窗（替代原生 confirm/alert） ----------
+// 原生确认框又丑、还会挡自动化验证；统一走站内弹窗。Promise 接口，
+// 调用处 `if (!(await confirmDialog("…"))) return;` 即可。ConfirmHost 在 App 根部挂一次。
+type ConfirmReq = {
+  message: string; confirmText: string; cancelText: string | null; danger?: boolean;
+  resolve: (v: boolean) => void;
+};
+let pendingConfirm: ConfirmReq | null = null;
+const confirmListeners = new Set<() => void>();
+function pushConfirm(req: ConfirmReq) {
+  pendingConfirm = req;
+  confirmListeners.forEach((f) => f());
+}
+export function confirmDialog(message: string, opts?: { confirmText?: string; danger?: boolean }): Promise<boolean> {
+  return new Promise((resolve) => {
+    pushConfirm({ message, confirmText: opts?.confirmText ?? "确定", cancelText: "取消", danger: opts?.danger, resolve });
+  });
+}
+export function alertDialog(message: string): Promise<void> {
+  return new Promise((resolve) => {
+    pushConfirm({ message, confirmText: "知道了", cancelText: null, resolve: () => resolve() });
+  });
+}
+export function ConfirmHost() {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const f = () => setTick((t) => t + 1);
+    confirmListeners.add(f);
+    return () => { confirmListeners.delete(f); };
+  }, []);
+  const req = pendingConfirm;
+  useEffect(() => {
+    if (!req) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(false); };
+    document.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = ""; };
+  }, [req]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!req) return null;
+  function close(v: boolean) {
+    pendingConfirm = null;
+    confirmListeners.forEach((f) => f());
+    req!.resolve(v);
+  }
+  return (
+    <div className="modal-overlay confirm-overlay" onClick={() => close(false)}>
+      <div className="modal-panel confirm-panel" onClick={(e) => e.stopPropagation()} role="alertdialog" aria-modal="true">
+        <p className="confirm-msg">{req.message}</p>
+        <div className="confirm-actions">
+          {req.cancelText && <button className="btn btn-ghost" onClick={() => close(false)}>{req.cancelText}</button>}
+          <button className={`btn ${req.danger ? "btn-danger-solid" : "btn-primary"}`} autoFocus onClick={() => close(true)}>{req.confirmText}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ---------- 触发式滑块验证弹窗 ----------
 // 平时不在页面上占任何位置；提交时没 ticket 才弹出来，拖完自动续做刚才那次提交。
 // 每次打开都是一道新题；关掉后不留任何痕迹。
@@ -631,7 +688,7 @@ export function ShareDialog({ note, brand, onClose }: { note: NoteInfo; brand?: 
     setTimeout(() => setCopied(false), 1600);
   };
   const reset = async () => {
-    if (!confirm("重置后，旧的分享链接将立即失效。确定重置？")) return;
+    if (!(await confirmDialog("重置后，旧的分享链接将立即失效。确定重置？", { danger: true, confirmText: "重置" }))) return;
     setBusy(true); setError("");
     try {
       const d = await api.post<ShareInfo>(`/api/notes/${note.id}/share/reset`);

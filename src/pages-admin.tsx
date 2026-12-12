@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtTime, type NoteInfo, type UserInfo } from "./api";
-import { Avatar } from "./components";
+import { Avatar, confirmDialog } from "./components";
 
 type AdminTab = "overview" | "users" | "notes" | "site" | "smtp" | "oauth" | "sso" | "weather" | "invite" | "upload";
 
@@ -87,7 +87,7 @@ function BackupPanel() {
   };
   const doRestore = async () => {
     if (!file) return;
-    if (!confirm("确定用该备份文件恢复数据库吗？恢复按主键合并写入（同 id 覆盖、不同 id 保留），立即生效。建议先点「导出数据库备份」留一份当前备份。")) return;
+    if (!(await confirmDialog("确定用该备份文件恢复数据库吗？恢复按主键合并写入（同 id 覆盖、不同 id 保留），立即生效。建议先点「导出数据库备份」留一份当前备份。", { danger: true, confirmText: "恢复" }))) return;
     try {
       const r = (await api.upload("/api/admin/backup/restore", file)) as unknown as { message?: string };
       setMsg(r.message || "备份已恢复，立即生效。");
@@ -125,7 +125,7 @@ function Users() {
   }, [q]);
   useEffect(() => { load(); }, [load]);
   const act = async (fn: () => Promise<unknown>, confirmText?: string) => {
-    if (confirmText && !confirm(confirmText)) return;
+    if (confirmText && !(await confirmDialog(confirmText, { danger: true }))) return;
     try { await fn(); setMsg("操作成功"); load(); } catch (e) { setMsg((e as Error).message); }
   };
   return (
@@ -184,8 +184,8 @@ function NotesAdmin() {
                 <td>{fmtTime(n.createdAt)}</td>
                 <td>
                   <div className="row-gap">
-                    {n.visibility === "public" && <button className="btn btn-ghost btn-sm" onClick={() => { if (confirm("下架这篇笔记（改为私密）？")) void api.post(`/api/admin/notes/${n.id}/takedown`).then(load); }}>下架</button>}
-                    <button className="btn btn-danger btn-sm" onClick={() => { if (confirm("删除这篇笔记？")) void api.del(`/api/notes/${n.id}`).then(load); }}>删除</button>
+                    {n.visibility === "public" && <button className="btn btn-ghost btn-sm" onClick={() => void (async () => { if (await confirmDialog("下架这篇笔记（改为私密）？")) void api.post(`/api/admin/notes/${n.id}/takedown`).then(load); })()}>下架</button>}
+                    <button className="btn btn-danger btn-sm" onClick={() => void (async () => { if (await confirmDialog("删除这篇笔记？", { danger: true, confirmText: "删除" })) void api.del(`/api/notes/${n.id}`).then(load); })()}>删除</button>
                   </div>
                 </td>
               </tr>
@@ -553,7 +553,7 @@ function InviteCodes() {
     } catch (e) { setMsg((e as Error).message); }
   };
   const del = async (code: string) => {
-    if (!confirm(`删除邀请码 ${code}？`)) return;
+    if (!(await confirmDialog(`删除邀请码 ${code}？`, { danger: true, confirmText: "删除" }))) return;
     try { await api.del(`/api/admin/invite-codes/${code}`); setMsg("已删除"); await load(); }
     catch (e) { setMsg((e as Error).message); }
   };

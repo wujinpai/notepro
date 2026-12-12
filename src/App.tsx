@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, bootSite, cacheSite, syncFavicon, applyAccent, DEFAULT_ICON, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
-import { AuthDialog, Avatar, ChatIcon, GithubIcon, MoonIcon, PenIcon, SearchIcon, SunIcon } from "./components";
+import { AuthDialog, Avatar, ChatIcon, ConfirmHost, GithubIcon, MoonIcon, PenIcon, SearchIcon, SunIcon, alertDialog } from "./components";
 import { HomePage, NoteDetail, SiteDrawer } from "./pages-home";
 import { UserProfilePage } from "./pages-user";
 import { SharePage } from "./pages-share";
@@ -190,7 +190,7 @@ export default function App() {
     // OAuth 回调带回的消息/成功标记
     const params = new URLSearchParams(location.search);
     if (params.get("oauth") === "ok") { history.replaceState(null, "", location.pathname); refreshUser(); }
-    if (params.get("oauth_msg")) { alert(params.get("oauth_msg")); history.replaceState(null, "", location.pathname); }
+    if (params.get("oauth_msg")) { void alertDialog(params.get("oauth_msg")!); history.replaceState(null, "", location.pathname); }
   }, [refreshUser]);
 
   // 无刷新切页（History API）：离开首页时按当前筛选 key 存档滚动位置；
@@ -347,7 +347,7 @@ export default function App() {
         location.href = `${ssoReq.redirectUri}${sep}code=${encodeURIComponent(d.code)}&state=${encodeURIComponent(ssoReq.state)}`;
       } catch (e) {
         if (dead) return;
-        alert("SSO 授权失败：" + (e as Error).message);
+        void alertDialog("SSO 授权失败：" + (e as Error).message);
         history.replaceState(null, "", location.pathname);
         setSsoReq(null);
       }
@@ -360,13 +360,14 @@ export default function App() {
 
   // 独立分享页是真实路径 /s/<token>，不走应用路由与顶栏
   const shareMatch = location.pathname.match(/^\/s\/([A-Za-z0-9_-]{8,})$/);
-  if (shareMatch) return <SharePage token={shareMatch[1]} />;
+  if (shareMatch) return <><SharePage token={shareMatch[1]} /><ConfirmHost /></>;
   // 公开笔记只读页是真实路径 /n/<id>（sitemap 可爬；私密/归档/删除的 404），与分享页同渲染口径
   const pubMatch = location.pathname.match(/^\/n\/(\d+)$/);
-  if (pubMatch) return <SharePage noteId={Number(pubMatch[1])} />;
+  if (pubMatch) return <><SharePage noteId={Number(pubMatch[1])} /><ConfirmHost /></>;
 
   return (
     <div className="app">
+      <ConfirmHost />
       <header className="topbar">
         <div className="topbar-inner">
         <button className="icon-btn menu-btn" onClick={openDrawer} aria-label="打开菜单"><MenuIcon /></button>
