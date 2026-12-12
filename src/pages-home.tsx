@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, fmtTime, type CommentInfo, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
-import { Avatar, Lightbox, LocationBadge, NoteCard, PlaneIcon, SearchIcon, ShareDialog, WeatherBadge, imageHit } from "./components";
+import { api, fmtExpiry, fmtTime, type CommentInfo, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
+import { Avatar, Lightbox, LocationBadge, NoteCard, PlaneIcon, SearchIcon, ShareDialog, WeatherBadge, imageHit, useNow } from "./components";
 import { renderMarkdown, renderMarkdownTextOnly } from "./md";
 
 export function Calendar({ month, days, selected, onMonth, onSelect }: {
@@ -389,6 +389,7 @@ export function NoteDetail({ noteId, user, site, onBack, onEdit, onDeleted, focu
   useEffect(() => {
     api.get<{ note: NoteInfo }>(`/api/notes/${noteId}?view=1`).then((d) => setNote(d.note)).catch((e) => setError((e as Error).message));
   }, [noteId]);
+  const now = useNow(!!note?.expiresAt);
   if (error) return <div className="empty">{error}。<button className="text-btn" onClick={onBack}>返回</button></div>;
   if (!note) return <div className="empty">加载中…</div>;
   const mine = user && (user.id === note.userId || user.role === "admin");
@@ -442,7 +443,7 @@ export function NoteDetail({ noteId, user, site, onBack, onEdit, onDeleted, focu
           <span className="foot-env">
             {note.weather && <WeatherBadge text={note.weather} />}
             {note.location && <LocationBadge text={note.location} />}
-            {note.expiresAt && <span className="muted tiny" title={new Date(note.expiresAt).toLocaleString()}>{Math.max(1, Math.ceil((note.expiresAt - Date.now()) / 86400000))}天后删除</span>}
+            {note.expiresAt && <span className="muted tiny" title={new Date(note.expiresAt).toLocaleString()}>{fmtExpiry(note.expiresAt, now)}</span>}
           </span>
         )}
         <span className="foot-acts">

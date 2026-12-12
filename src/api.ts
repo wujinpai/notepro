@@ -138,6 +138,15 @@ export const fmtTime = (ts: number) => {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+// 到期删除倒计时：超过一天按天，最后一天按小时，最后一小时按分钟
+export const fmtExpiry = (expiresAt: number, now = Date.now()): string => {
+  const ms = expiresAt - now;
+  if (ms <= 0) return "即将删除";
+  const min = Math.ceil(ms / 60000);
+  if (min >= 1440) return `${Math.ceil(min / 1440)}天后删除`;
+  if (min >= 60) return `${Math.ceil(min / 60)}小时后删除`;
+  return `${min}分钟后删除`;
+};
 export const fmtDate = (ts: number) => {
   const d = new Date(ts);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

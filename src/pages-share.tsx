@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, bootSite, cacheSite, applyAccent, fmtTime, type NoteInfo, type SiteInfo } from "./api";
-import { AuthDialog, Avatar, BubbleIcon, GithubIcon, Lightbox, LocationBadge, NoteCard, WeatherBadge, imageHit } from "./components";
+import { api, bootSite, cacheSite, applyAccent, fmtExpiry, fmtTime, type NoteInfo, type SiteInfo } from "./api";
+import { AuthDialog, Avatar, BubbleIcon, GithubIcon, Lightbox, LocationBadge, NoteCard, WeatherBadge, imageHit, useNow } from "./components";
 import { renderMarkdown } from "./md";
 
 // 独立分享页（/s/<token> 真实路径）与公开笔记只读页（/n/<id>）：极简品牌行 + 笔记正文 + 页脚备案，无任何作者控件
@@ -17,6 +17,7 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
   const [lb, setLb] = useState<{ images: string[]; index: number } | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [retry, setRetry] = useState(0);
+  const now = useNow(!!note?.expiresAt);
   const fetchUrl = token ? `/api/share/${token}?view=1` : `/api/public/notes/${noteId}?view=1`;
 
   useEffect(() => {
@@ -87,7 +88,7 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
                       )}
                     </span>
                   </div>
-                  {note.expiresAt && <span className="badge">{Math.max(1, Math.ceil((note.expiresAt - Date.now()) / 86400000))}天后删除</span>}
+                  {note.expiresAt && <span className="badge">{fmtExpiry(note.expiresAt, now)}</span>}
                   {note.pinned && <span className="badge badge-pin">置顶</span>}
                   {note.visibility === "private" && <span className="badge">私密</span>}
                   {note.tags.length === 1 && <span className="chip head-tag-right">#{note.tags[0]}</span>}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { api, fmtTime, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
+import { api, fmtExpiry, fmtTime, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
 import { excerpt, imagesOf, renderMarkdownTextOnly } from "./md";
 import { isSameOriginUrl, proxyImageUrl } from "./poster-util";
 import { renderPoster, loadBitmap, type PosterAssets } from "./poster-canvas";
@@ -808,6 +808,18 @@ export function imageHit(e: React.MouseEvent): { images: string[]; index: number
   return idx >= 0 ? { images: srcs, index: idx } : null;
 }
 
+// 当前时间（每 30 秒刷新一次），给到期删除倒计时用；enabled 为 false 时不跑定时器
+export function useNow(enabled: boolean, intervalMs = 30000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(t);
+  }, [enabled, intervalMs]);
+  return now;
+}
+
 // ---------- 笔记卡片 ----------
 export function NoteCard({ note, onComment, onTag, onLoginRequest }: {
   note: NoteInfo; onComment: (n: NoteInfo) => void; onTag?: (t: string) => void;
@@ -818,6 +830,7 @@ export function NoteCard({ note, onComment, onTag, onLoginRequest }: {
   const [lb, setLb] = useState<{ images: string[]; index: number } | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const now = useNow(!!note.expiresAt);
   const pickTag = (e: { stopPropagation(): void }, t: string) => { e.stopPropagation(); onTag?.(t); };
   const bodyHtml = renderMarkdownTextOnly(note.content);
   // 内容较长时折叠：去掉 Markdown 标记后的纯文本超 600 字或文字行超 10 行才折叠（纯图片行不计入）
@@ -889,7 +902,7 @@ export function NoteCard({ note, onComment, onTag, onLoginRequest }: {
             )}
           </span>
         </div>
-        {note.expiresAt && <span className="badge">{Math.max(1, Math.ceil((note.expiresAt - Date.now()) / 86400000))}天后删除</span>}
+        {note.expiresAt && <span className="badge">{fmtExpiry(note.expiresAt, now)}</span>}
         {note.pinned && <span className="badge badge-pin">置顶</span>}
         {note.visibility === "private" && <span className="badge">私密</span>}
         {note.archived && <span className="badge">归档</span>}
