@@ -139,11 +139,6 @@ export function HomePage({ user, site, onOpenNote, onComment, onLoginRequest, q,
 
   // 搜索词/标签/日期任一过滤变化时回第一页（含抽屉在非首页设置后带回的过滤）
   useEffect(() => { setPage(1); }, [q, tag, date]);
-  // 退出登录瞬间先把登录可见抹成门禁卡片，不等接口回来，避免正文在屏幕上多停几秒
-  useEffect(() => {
-    if (user) return;
-    setNotes((prev) => (prev.some((n) => n.visibility === "login" && !n.gated) ? gateLoginNotes(prev) : prev));
-  }, [user]);
   useEffect(() => {
     // 首次挂载且命中缓存：瞬间渲染缓存，后台静默刷新，不闪骨架/空态
     const silent = firstRunRef.current && initCachedRef.current;
@@ -172,6 +167,10 @@ export function HomePage({ user, site, onOpenNote, onComment, onLoginRequest, q,
     }
   }, [settled, loading, notes.length, key, onListSettled]);
 
+  // 未登录（含登录态未确认、刚点退出）时，登录可见一律按门禁渲染：
+  // 不管缓存/接口竞态如何，正文都不会在未登录时画出来
+  const displayNotes = user ? notes : gateLoginNotes(notes);
+
   return (
     <div className="home-layout">
       <section className="feed">
@@ -193,7 +192,7 @@ export function HomePage({ user, site, onOpenNote, onComment, onLoginRequest, q,
             ))}
           </div>
         ) : (
-          notes.map((n) => <NoteCard key={n.id} note={n} onComment={onComment} onTag={onTag} onLoginRequest={onLoginRequest} />)
+          displayNotes.map((n) => <NoteCard key={n.id} note={n} onComment={onComment} onTag={onTag} onLoginRequest={onLoginRequest} />)
         )}
         {settled && !loading && notes.length === 0 && !errMsg && (
           <div className="empty">暂无笔记{user ? "，点击右上角「笔记」发布第一篇" : ""}。</div>

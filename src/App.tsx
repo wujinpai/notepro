@@ -285,9 +285,10 @@ export default function App() {
     if (route === "/edit") { setEditNote(null); setEditLoaded(true); }
   }, [route]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const logout = async () => {
-    await api.post("/api/auth/logout").catch(() => undefined);
+  const logout = () => {
+    // 先切未登录态（界面立刻响应、登录可见立刻变门禁），接口后台发，不等冷启动那几秒
     setUser(null); go("/");
+    void api.post("/api/auth/logout").catch(() => undefined);
   };
 
   const noteId = route.match(/^\/note\/(\d+)$/)?.[1];
