@@ -407,7 +407,7 @@ a.drawer-nav-item:hover, button.drawer-nav-item:hover { background: var(--surfac
 .confirm-panel { max-width: 360px; padding: 20px 18px 16px; }
 .confirm-msg { margin: 0 0 18px; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 10px; }
-.btn-danger-solid { background: var(--red); border-color: var(--red); color: #fff; }
+.btn-danger-solid { background: var(--red); border-color: var(--red); color: var(--on-accent); }
 .btn-danger-solid:hover { filter: brightness(1.08); }
 
 /* 分享弹窗与独立分享页 */
