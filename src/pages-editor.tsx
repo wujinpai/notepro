@@ -27,7 +27,10 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
     if (note?.expiresAt) { const d = new Date(note.expiresAt); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
     return "";
   });
+  // 编辑已有笔记时，没动到期选项就保留原到期时间，别每次保存都按「现在+整段」重置、把寿命往后推
+  const [expireTouched, setExpireTouched] = useState(false);
   const expiresAt = (() => {
+    if (note && !expireTouched) return note.expiresAt ?? null;
     if (expireOpt === "1d") return Date.now() + 86400000;
     if (expireOpt === "7d") return Date.now() + 7 * 86400000;
     if (expireOpt === "30d") return Date.now() + 30 * 86400000;
@@ -362,14 +365,14 @@ export function EditorPage({ note, site, onSaved, onCancel }: {
           <label className="check"><input type="checkbox" checked={allowComments} onChange={(e) => setAllowComments(e.target.checked)} /> 允许评论</label>
           <span className="opt-label">删除时间</span>
           <div className="seg">
-            <button className={expireOpt === "forever" ? "on" : ""} onClick={() => setExpireOpt("forever")}>永久</button>
-            <button className={expireOpt === "1d" ? "on" : ""} onClick={() => setExpireOpt("1d")}>1天</button>
-            <button className={expireOpt === "7d" ? "on" : ""} onClick={() => setExpireOpt("7d")}>7天</button>
-            <button className={expireOpt === "30d" ? "on" : ""} onClick={() => setExpireOpt("30d")}>30天</button>
-            <button className={expireOpt === "custom" ? "on" : ""} onClick={() => setExpireOpt("custom")}>自定</button>
+            <button className={expireOpt === "forever" ? "on" : ""} onClick={() => { setExpireOpt("forever"); setExpireTouched(true); }}>永久</button>
+            <button className={expireOpt === "1d" ? "on" : ""} onClick={() => { setExpireOpt("1d"); setExpireTouched(true); }}>1天</button>
+            <button className={expireOpt === "7d" ? "on" : ""} onClick={() => { setExpireOpt("7d"); setExpireTouched(true); }}>7天</button>
+            <button className={expireOpt === "30d" ? "on" : ""} onClick={() => { setExpireOpt("30d"); setExpireTouched(true); }}>30天</button>
+            <button className={expireOpt === "custom" ? "on" : ""} onClick={() => { setExpireOpt("custom"); setExpireTouched(true); }}>自定</button>
           </div>
           {expireOpt === "custom" && (
-            <input type="date" value={expireCustom} onChange={(e) => setExpireCustom(e.target.value)} className="input" style={{ maxWidth: 180 }} />
+            <input type="date" value={expireCustom} onChange={(e) => { setExpireCustom(e.target.value); setExpireTouched(true); }} className="input" style={{ maxWidth: 180 }} />
           )}
           {expiresAt && <p className="muted tiny">到期后自动删除该笔记（{new Date(expiresAt).toLocaleDateString()}）</p>}
         </div>
