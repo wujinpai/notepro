@@ -721,15 +721,75 @@ app.get("/sitemap.xml", ah(async (req, res) => {
   const active = uids.length
     ? new Set(((await must(getDb().from("users").select("id").in("id", uids).eq("status", "active"))) as { id: number }[]).map((u) => u.id))
     : new Set<number>();
-  const urls = live.filter((r) => active.has(r.user_id)).map((r) => {
+  const home = `  <url><loc>${escAttr(`${origin}/`)}</loc></url>`;
+  const noteUrls = live.filter((r) => active.has(r.user_id)).map((r) => {
     const d = new Date(r.updated_at);
     const lastmod = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     return `  <url><loc>${escAttr(`${origin}/n/${r.id}`)}</loc><lastmod>${lastmod}</lastmod></url>`;
   }).join("\n");
+  const urls = noteUrls ? `${home}\n${noteUrls}` : home;
   res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`);
 }));
 app.get("/robots.txt", ah(async (req, res) => {
-  res.type("text/plain").send(`User-agent: *\nAllow: /\nSitemap: ${await siteOrigin(req)}/sitemap.xml\n`);
+  res.type("text/plain").send(
+    `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /s/\nDisallow: /me\nDisallow: /dm\nDisallow: /edit\nDisallow: /admin\nSitemap: ${await siteOrigin(req)}/sitemap.xml\n`,
+  );
+}));
+
+// ---------- 公开笔记 SSR 页 /n/<id>（爬虫与无 JS 访问拿得到标题/正文；口径与 /api/public/notes 一致） ----------
+// 只渲染 visibility=public、未归档、未过期、作者正常的笔记；其余一律 404，不泄漏登录可见/私密正文。
+const plainText = (md: string) =>
+  md.replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[#>*`~_-]{1,}/g, " ").replace(/\s+/g, " ").trim();
+app.get("/n/:id", ah(async (req, res) => {
+  const origin = await siteOrigin(req);
+  const siteName = escAttr(await getSetting("site_name", "己素"));
+  const notFound = () => res.status(404).type("text/html").send(
+    `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><title>笔记不存在 · ${siteName}</title><meta name="robots" content="noindex"></head><body><p>笔记不存在或不可见。</p><p><a href="${escAttr(origin)}/">回到${siteName}首页</a></p></body></html>`,
+  );
+  if (!/^\d+$/.test(req.params.id)) return notFound();
+  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
+  const author = n ? await getUserById(n.user_id) : undefined;
+  if (!n || isExpiredNote(n) || n.visibility !== "public" || n.archived || !author || author.status !== "active") {
+    return notFound();
+  }
+  const text = plainText(n.content || "");
+  const title = (n.title || text.slice(0, 40) || "无标题笔记").trim();
+  const desc = text.slice(0, 150);
+  const canonical = `${origin}/n/${n.id}`;
+  const authorName = escAttr(author.nickname || author.username);
+  const date = new Date(n.created_at);
+  const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const paragraphs = (n.content || "").split(/\n{2,}/).map((para) => para.trim()).filter(Boolean)
+    .map((para) => `    <p>${escAttr(para).replace(/\n/g, "<br>")}</p>`).join("\n");
+  res.type("text/html").send(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${escAttr(title)} · ${siteName}</title>
+<meta name="description" content="${escAttr(desc)}">
+<link rel="canonical" href="${escAttr(canonical)}">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="${siteName}">
+<meta property="og:title" content="${escAttr(title)}">
+<meta property="og:description" content="${escAttr(desc)}">
+<meta property="og:url" content="${escAttr(canonical)}">
+</head>
+<body>
+<main>
+  <article>
+    <h1>${escAttr(title)}</h1>
+    <p>${authorName} · ${dateStr}</p>
+${paragraphs}
+  </article>
+  <p><a href="${escAttr(origin)}/note/${n.id}">在${siteName}打开这篇笔记</a> · <a href="${escAttr(origin)}/">${siteName}首页</a></p>
+  <nav>
+    <a href="https://shijian.jisu.cn">诗笺</a> · <a href="https://share.jisu.cn">己素图床</a> · <a href="https://bing.jisu.cn">必应壁纸</a>
+  </nav>
+</main>
+</body>
+</html>`);
 }));
 
 // ---------- 分享链接（token 即凭证：私密笔记也可凭链接查看，但不进广场/搜索） ----------
