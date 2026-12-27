@@ -708,7 +708,7 @@ app.get("/api/public/notes/:id", ah(async (req, res) => {
 }));
 
 // ---------- sitemap / robots ----------
-app.get("/sitemap.xml", ah(async (req, res) => {
+app.get(["/sitemap.xml", "/api/sitemap.xml"], ah(async (req, res) => {
   const origin = await siteOrigin(req);
   const rows = (await must(
     getDb().from("notes").select("id,user_id,updated_at,expires_at")
@@ -730,7 +730,7 @@ app.get("/sitemap.xml", ah(async (req, res) => {
   const urls = noteUrls ? `${home}\n${noteUrls}` : home;
   res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>`);
 }));
-app.get("/robots.txt", ah(async (req, res) => {
+app.get(["/robots.txt", "/api/robots.txt"], ah(async (req, res) => {
   res.type("text/plain").send(
     `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /s/\nDisallow: /me\nDisallow: /dm\nDisallow: /edit\nDisallow: /admin\nSitemap: ${await siteOrigin(req)}/sitemap.xml\n`,
   );
@@ -741,7 +741,7 @@ app.get("/robots.txt", ah(async (req, res) => {
 const plainText = (md: string) =>
   md.replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[#>*`~_-]{1,}/g, " ").replace(/\s+/g, " ").trim();
-app.get("/n/:id", ah(async (req, res) => {
+app.get(["/n/:id", "/api/n/:id"], ah(async (req, res) => {
   const origin = await siteOrigin(req);
   const siteName = escAttr(await getSetting("site_name", "己素"));
   const notFound = () => res.status(404).type("text/html").send(

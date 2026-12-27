@@ -8,8 +8,20 @@
   "outputDirectory": "dist/public",
   "rewrites": [
     {
-      "destination": "/index.html",
-      "source": "/*"
+      "source": "/sitemap.xml",
+      "destination": "/api/sitemap.xml"
+    },
+    {
+      "source": "/robots.txt",
+      "destination": "/api/robots.txt"
+    },
+    {
+      "source": "/n/:id",
+      "destination": "/api/n/:id"
+    },
+    {
+      "source": "/*",
+      "destination": "/index.html"
     }
   ]
 }
