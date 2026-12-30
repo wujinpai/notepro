@@ -593,6 +593,8 @@ th { color: var(--muted); font-weight: 500; font-size: 13px; }
 .site-footer .gh-link { color: var(--muted); display: inline-flex; align-items: center; flex: none; }
 .site-footer .gh-link:hover { color: var(--accent); }
 .site-footer .gh-link svg { display: block; }
+.site-footer .rss-link { color: var(--muted); white-space: nowrap; flex: none; font-size: 0.85em; letter-spacing: 0.02em; }
+.site-footer .rss-link:hover { color: var(--accent); }
 
 /* 响应式：390px 手机零横向溢出 */
 @media (max-width: 860px) {

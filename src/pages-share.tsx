@@ -128,6 +128,7 @@ export function SharePage({ token, noteId }: { token?: string; noteId?: number }
       <footer className="site-footer">
         <span>{site?.name || ""}{site?.subtitle ? ` · ${site.subtitle}` : ""}</span>
         <a className="gh-link" href="https://github.com/wujinpai/notepro" target="_blank" rel="noopener noreferrer" aria-label="GitHub 项目地址" title="GitHub 项目地址"><GithubIcon /></a>
+        <a className="rss-link" href="/rss.xml" target="_blank" rel="noopener noreferrer" aria-label="RSS 订阅" title="RSS 订阅">RSS</a>
         {site?.footer && <span>{site.footer}</span>}
         {site?.icp && (
           <a className="icp-link" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">{site.icp}</a>

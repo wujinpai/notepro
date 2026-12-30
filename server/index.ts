@@ -33,6 +33,7 @@ app.use((_req, res, next) => {
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)");
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   next();
 });
 
@@ -901,21 +902,31 @@ app.get(["/robots.txt", "/api/robots.txt"], ah(async (req, res) => {
 }));
 
 // ---------- 公开笔记 SSR 页 /n/<id>（爬虫与无 JS 访问拿得到标题/正文；口径与 /api/public/notes 一致） ----------
-// 只渲染 visibility=public、未归档、未过期、作者正常的笔记；其余一律 404，不泄漏登录可见/私密正文。
+// 公开笔记渲染正文；登录可见笔记未登录时展示登录引导（与 /note/:id 前端同口径），不泄漏正文；
+// 私密/归档/过期/作者异常一律 404，不泄漏是否存在。
 const plainText = (md: string) =>
   md.replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[#>*`~_-]{1,}/g, " ").replace(/\s+/g, " ").trim();
 app.get(["/n/:id", "/api/n/:id"], ah(async (req, res) => {
   const origin = await siteOrigin(req);
   const siteName = escAttr(await getSetting("site_name", "己素"));
+  const rssLink = `<link rel="alternate" type="application/rss+xml" title="${siteName}" href="${escAttr(origin)}/rss.xml">`;
   const notFound = () => res.status(404).type("text/html").send(
-    `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><title>笔记不存在 · ${siteName}</title><meta name="robots" content="noindex"></head><body><p>笔记不存在或不可见。</p><p><a href="${escAttr(origin)}/">回到${siteName}首页</a></p></body></html>`,
+    `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><title>笔记不存在 · ${siteName}</title><meta name="robots" content="noindex">${rssLink}</head><body><p>笔记不存在或不可见。</p><p><a href="${escAttr(origin)}/">回到${siteName}首页</a></p></body></html>`,
+  );
+  const loginGate = () => res.status(200).type("text/html").send(
+    `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>这篇笔记仅登录用户可见 · ${siteName}</title><meta name="robots" content="noindex">${rssLink}</head><body><main style="max-width:420px;margin:15vh auto;text-align:center;font-family:system-ui,sans-serif"><div aria-hidden="true" style="font-size:44px">🔒</div><h1 style="font-size:20px">这篇笔记仅登录用户可见</h1><p style="color:#666">登录后即可查看完整内容。</p><p><a href="${escAttr(origin)}/note/${escAttr(req.params.id)}">登录查看</a> · <a href="${escAttr(origin)}/">返回列表</a></p></main></body></html>`,
   );
   if (!/^\d+$/.test(req.params.id)) return notFound();
   const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
   const author = n ? await getUserById(n.user_id) : undefined;
-  if (!n || isExpiredNote(n) || n.visibility !== "public" || n.archived || !author || author.status !== "active") {
+  if (!n || isExpiredNote(n) || n.archived || !author || author.status !== "active") {
     return notFound();
+  }
+  if (n.visibility !== "public") {
+    const acc = await noteAccess(req, n);
+    if (acc === "login_required") return loginGate();
+    if (acc !== "ok") return notFound();
   }
   const text = plainText(n.content || "");
   const title = (n.title || text.slice(0, 40) || "无标题笔记").trim();
@@ -934,6 +945,7 @@ app.get(["/n/:id", "/api/n/:id"], ah(async (req, res) => {
 <title>${escAttr(title)} · ${siteName}</title>
 <meta name="description" content="${escAttr(desc)}">
 <link rel="canonical" href="${escAttr(canonical)}">
+${rssLink}
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="${siteName}">
 <meta property="og:title" content="${escAttr(title)}">

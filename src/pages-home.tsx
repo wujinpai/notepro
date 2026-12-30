@@ -212,7 +212,7 @@ export function HomePage({ user, site, onOpenNote, onComment, onLoginRequest, q,
         <div className="side-card side-search">
           <div className="search-bar">
             <span className="search-bar-ic"><SearchIcon /></span>
-            <input value={q} placeholder="搜索标题或正文…" aria-label="搜索标题或正文" onChange={(e) => onSearch(e.target.value)} />
+            <input value={q} placeholder="搜索标题、正文或标签…" aria-label="搜索标题、正文或标签" onChange={(e) => onSearch(e.target.value)} />
             {q && <button type="button" className="icon-btn search-clear" aria-label="清除搜索" onClick={() => onSearch("")}>✕</button>}
           </div>
         </div>
@@ -351,7 +351,7 @@ export function SiteDrawer({ open, onClose, site, user, onLogout, onOpenAuth, on
         </button>
         <div className="drawer-sec">
           <div className="drawer-search">
-            <input value={q} placeholder="搜索标题或正文…" aria-label="搜索标题或正文"
+            <input value={q} placeholder="搜索标题、正文或标签…" aria-label="搜索标题、正文或标签"
               onChange={(e) => { editedRef.current = true; onSearch(e.target.value); }}
               onKeyDown={(e) => { if (e.key === "Enter") dismiss(); }} />
             {q && <button type="button" className="icon-btn search-clear" aria-label="清除搜索" onClick={() => onSearch("")}>✕</button>}

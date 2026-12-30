@@ -424,7 +424,7 @@ export default function App() {
         {searchOpen && (
           <div className="search-bar">
             <span className="search-bar-ic"><SearchIcon /></span>
-            <input ref={searchRef} value={q} placeholder="搜索标题或正文…" aria-label="搜索标题或正文"
+            <input ref={searchRef} value={q} placeholder="搜索标题、正文或标签…" aria-label="搜索标题、正文或标签"
               onChange={(e) => setQf(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Escape") setSearchOpen(false); }} />
             {q && <button type="button" className="icon-btn search-clear" aria-label="清除搜索" onClick={() => setQf("")}>✕</button>}
@@ -475,6 +475,7 @@ export default function App() {
       <footer className="site-footer">
         <span>{site.name}{site.subtitle ? ` · ${site.subtitle}` : ""}</span>
         <a className="gh-link" href="https://github.com/wujinpai/notepro" target="_blank" rel="noopener noreferrer" aria-label="GitHub 项目地址" title="GitHub 项目地址"><GithubIcon /></a>
+        <a className="rss-link" href="/rss.xml" target="_blank" rel="noopener noreferrer" aria-label="RSS 订阅" title="RSS 订阅">RSS</a>
         {site.footer && <span>{site.footer}</span>}
         {site.icp && <a className="icp-link" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">{site.icp}</a>}
       </footer>
