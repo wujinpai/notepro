@@ -92,24 +92,44 @@ export interface SsoCodeRow {
 export interface RateLimitRow { key: string; count: number; window_start: number }
 
 // ---------- settings KV ----------
-export async function getSetting(key: string, def = ""): Promise<string> {
-  const row = (await must(
-    getDb().from("settings").select("value").eq("key", key).maybeSingle(),
-  )) as { value: string } | null;
-  return row ? row.value : def;
+// 读缓存：settings 表很小，整表一次取回并缓存 30 秒，避免每个 SSR/RSS 请求
+// 都打一次数据库（单实例内存缓存；多实例各自缓存，最坏 30 秒内看到旧值）。
+// 写入（setSetting / 备份恢复）立即失效本实例缓存。
+const SETTINGS_TTL_MS = 30_000;
+let settingsCache: { at: number; map: Map<string, string> } | null = null;
+
+export function invalidateSettingsCache(): void {
+  settingsCache = null;
 }
 
-// 一次取多个 key（一次 HTTP 往返，供 /api/site 等一次读很多设置的热路径用）
+async function loadSettings(): Promise<Map<string, string>> {
+  if (settingsCache && Date.now() - settingsCache.at < SETTINGS_TTL_MS) return settingsCache.map;
+  const rows = (await must(
+    getDb().from("settings").select("key,value"),
+  )) as SettingRow[];
+  const map = new Map(rows.map((r) => [r.key, r.value]));
+  settingsCache = { at: Date.now(), map };
+  return map;
+}
+
+export async function getSetting(key: string, def = ""): Promise<string> {
+  const map = await loadSettings();
+  const v = map.get(key);
+  return v === undefined ? def : v;
+}
+
+// 一次取多个 key（供 /api/site 等一次读很多设置的热路径用）
 export async function getSettings(keys: string[]): Promise<Map<string, string>> {
   if (!keys.length) return new Map();
-  const rows = (await must(
-    getDb().from("settings").select("key,value").in("key", keys),
-  )) as SettingRow[];
-  return new Map(rows.map((r) => [r.key, r.value]));
+  const map = await loadSettings();
+  const out = new Map<string, string>();
+  for (const k of keys) { const v = map.get(k); if (v !== undefined) out.set(k, v); }
+  return out;
 }
 
 export async function setSetting(key: string, value: string): Promise<void> {
   await must(getDb().from("settings").upsert({ key, value }));
+  invalidateSettingsCache();
 }
 
 // ---------- 限流（固定窗口，PG 原子递增；多实例共享计数且并发不失效） ----------
@@ -176,4 +196,5 @@ export async function importAllTables(json: unknown): Promise<void> {
     }
   }
   await must(getDb().rpc("np_reset_sequences"));
+  invalidateSettingsCache();
 }

@@ -855,12 +855,15 @@ app.get("/api/public/notes/:id", ah(async (req, res) => {
 
 // ---------- RSS 订阅（公开笔记最新 50 篇） ----------
 app.get(["/rss.xml", "/api/rss.xml"], ah(async (req, res) => {
-  const origin = await siteOrigin(req);
-  const s = await sitePayload();
-  const rows = (await must(
-    getDb().from("notes").select("id,user_id,title,content,tags,created_at,updated_at,expires_at,visibility,archived")
-      .eq("visibility", "public").eq("archived", 0).order("created_at", { ascending: false }).limit(60),
-  )) as { id: number; user_id: number; title: string; content: string; tags: string; created_at: number; updated_at: number; expires_at: number | null }[];
+  // 三个查询互不依赖，并行发起
+  const [origin, s, rows] = await Promise.all([
+    siteOrigin(req),
+    sitePayload(),
+    must(
+      getDb().from("notes").select("id,user_id,title,content,tags,created_at,updated_at,expires_at,visibility,archived")
+        .eq("visibility", "public").eq("archived", 0).order("created_at", { ascending: false }).limit(60),
+    ) as Promise<{ id: number; user_id: number; title: string; content: string; tags: string; created_at: number; updated_at: number; expires_at: number | null }[]>,
+  ]);
   const live = rows.filter((r) => !isExpiredNote(r)).slice(0, 50);
   const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const items = live.map((n) => {
@@ -869,7 +872,7 @@ app.get(["/rss.xml", "/api/rss.xml"], ah(async (req, res) => {
     return `    <item>\n      <title>${title}</title>\n      <link>${esc(link)}</link>\n      <guid isPermaLink="true">${esc(link)}</guid>\n      <pubDate>${new Date(n.created_at).toUTCString()}</pubDate>\n      <description>${esc(n.content.slice(0, 500))}</description>\n    </item>`;
   }).join("\n");
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n    <title>${esc(s.name)}</title>\n    <link>${esc(origin)}</link>\n    <description>${esc(s.description)}</description>\n    <language>zh-CN</language>\n${items}\n</channel></rss>`;
-  res.type("text/xml; charset=utf-8").set("Content-Disposition", "inline").set("Cache-Control", "public, max-age=600").send(xml);
+  res.type("text/xml; charset=utf-8").set("Content-Disposition", "inline").set("Cache-Control", "public, max-age=600, s-maxage=600").send(xml);
 }));
 
 // ---------- sitemap / robots ----------
@@ -907,19 +910,43 @@ app.get(["/robots.txt", "/api/robots.txt"], ah(async (req, res) => {
 const plainText = (md: string) =>
   md.replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[#>*`~_-]{1,}/g, " ").replace(/\s+/g, " ").trim();
+// SSR 页基础样式：与站点一致的无下划线链接、居中窄栏排版
+const SSR_STYLE = `body{margin:0;padding:28px 20px 60px;font-family:-apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;line-height:1.8;color:#202124;background:#fff}
+main{max-width:720px;margin:0 auto}
+h1{font-size:22px;line-height:1.4;margin:0 0 6px}
+.meta{font-size:13px;color:#80868b;margin:0 0 22px}
+p,li{font-size:15px;color:#3c4043}
+a{color:#1a73e8;text-decoration:none}
+a:hover{text-decoration:underline}
+.nav{margin-top:32px;font-size:13px;color:#80868b}
+.center{max-width:420px;margin:15vh auto;text-align:center}
+.center .lock{font-size:44px}
+.center h1{font-size:20px}
+.center p{color:#666}
+.center a{display:inline-block;margin:0 8px;padding:8px 18px;border-radius:8px;background:#1a73e8;color:#fff}
+.center a.ghost{background:#f1f3f4;color:#3c4043}
+.center a:hover{text-decoration:none;opacity:.9}`;
+
 app.get(["/n/:id", "/api/n/:id"], ah(async (req, res) => {
-  const origin = await siteOrigin(req);
-  const siteName = escAttr(await getSetting("site_name", "己素"));
+  // 站点地址、站名与笔记查询互不依赖，并行发起
+  const [origin, siteNameRaw, n] = await Promise.all([
+    siteOrigin(req),
+    getSetting("site_name", "己素"),
+    /^\d+$/.test(req.params.id)
+      ? (must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle()) as Promise<NoteRow | null>)
+      : Promise.resolve(null),
+  ]);
+  const siteName = escAttr(siteNameRaw);
   const rssLink = `<link rel="alternate" type="application/rss+xml" title="${siteName}" href="${escAttr(origin)}/rss.xml">`;
-  const notFound = () => res.status(404).type("text/html").send(
-    `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><title>笔记不存在 · ${siteName}</title><meta name="robots" content="noindex">${rssLink}</head><body><p>笔记不存在或不可见。</p><p><a href="${escAttr(origin)}/">回到${siteName}首页</a></p></body></html>`,
+  const head = (title: string, extra = "") => `<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${title}</title>${extra}${rssLink}<style>${SSR_STYLE}</style></head>`;
+  const notFound = () => res.status(404).type("text/html").set("Cache-Control", "no-store").send(
+    `<!doctype html><html lang="zh-CN">${head(`笔记不存在 · ${siteName}`, `<meta name="robots" content="noindex">`)}<body><main><h1>笔记不存在或不可见</h1><p><a href="${escAttr(origin)}/">回到${siteName}首页</a></p></main></body></html>`,
   );
-  const loginGate = () => res.status(200).type("text/html").send(
-    `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>这篇笔记仅登录用户可见 · ${siteName}</title><meta name="robots" content="noindex">${rssLink}</head><body><main style="max-width:420px;margin:15vh auto;text-align:center;font-family:system-ui,sans-serif"><div aria-hidden="true" style="font-size:44px">🔒</div><h1 style="font-size:20px">这篇笔记仅登录用户可见</h1><p style="color:#666">登录后即可查看完整内容。</p><p><a href="${escAttr(origin)}/note/${escAttr(req.params.id)}">登录查看</a> · <a href="${escAttr(origin)}/">返回列表</a></p></main></body></html>`,
+  const loginGate = () => res.status(200).type("text/html").set("Cache-Control", "no-store").send(
+    `<!doctype html><html lang="zh-CN">${head(`这篇笔记仅登录用户可见 · ${siteName}`, `<meta name="robots" content="noindex">`)}<body><main class="center"><div class="lock" aria-hidden="true">🔒</div><h1>这篇笔记仅登录用户可见</h1><p>登录后即可查看完整内容。</p><p><a href="${escAttr(origin)}/note/${escAttr(req.params.id)}">登录查看</a><a class="ghost" href="${escAttr(origin)}/">返回列表</a></p></main></body></html>`,
   );
-  if (!/^\d+$/.test(req.params.id)) return notFound();
-  const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
-  const author = n ? await getUserById(n.user_id) : undefined;
+  if (!n) return notFound();
+  const author = await getUserById(n.user_id);
   if (!n || isExpiredNote(n) || n.archived || !author || author.status !== "active") {
     return notFound();
   }
@@ -937,7 +964,8 @@ app.get(["/n/:id", "/api/n/:id"], ah(async (req, res) => {
   const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   const paragraphs = (n.content || "").split(/\n{2,}/).map((para) => para.trim()).filter(Boolean)
     .map((para) => `    <p>${escAttr(para).replace(/\n/g, "<br>")}</p>`).join("\n");
-  res.type("text/html").send(`<!doctype html>
+  // 公开笔记页可被 CDN 短缓存；登录可见笔记的正文不缓存
+  res.type("text/html").set("Cache-Control", n.visibility === "public" ? "public, max-age=60, s-maxage=300" : "no-store").send(`<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -951,16 +979,17 @@ ${rssLink}
 <meta property="og:title" content="${escAttr(title)}">
 <meta property="og:description" content="${escAttr(desc)}">
 <meta property="og:url" content="${escAttr(canonical)}">
+<style>${SSR_STYLE}</style>
 </head>
 <body>
 <main>
   <article>
     <h1>${escAttr(title)}</h1>
-    <p>${authorName} · ${dateStr}</p>
+    <p class="meta">${authorName} · ${dateStr}</p>
 ${paragraphs}
   </article>
   <p><a href="${escAttr(origin)}/note/${n.id}">在${siteName}打开这篇笔记</a> · <a href="${escAttr(origin)}/">${siteName}首页</a></p>
-  <nav>
+  <nav class="nav">
     <a href="https://shijian.jisu.cn">诗笺</a> · <a href="https://share.jisu.cn">己素图床</a> · <a href="https://bing.jisu.cn">必应壁纸</a>
   </nav>
 </main>
