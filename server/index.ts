@@ -1915,7 +1915,7 @@ h1{font-size:22px;margin-bottom:6px}h2{font-size:16px;margin:22px 0 6px}p,li{fon
 a{color:#1a73e8;text-decoration:none}.back{display:inline-block;margin-top:24px;font-size:14px}</style></head>
 <body><h1>${title}</h1>${body}<a class="back" href="/">← 返回首页</a></body></html>`;
 
-app.get("/terms", ah(async (_req, res) => {
+app.get(["/terms", "/api/terms"], ah(async (_req, res) => {
   const s = await sitePayload();
   const name = s.name || "本站";
   res.type("html").set("Cache-Control", "public, max-age=600").send(legalPage(`${name} 用户协议`, `
@@ -1933,7 +1933,7 @@ app.get("/terms", ah(async (_req, res) => {
 <p>平台可能因维护或升级调整功能，并会尽量提前告知。如不同意变更，可停止使用并注销账号。</p>`));
 }));
 
-app.get("/privacy", ah(async (_req, res) => {
+app.get(["/privacy", "/api/privacy"], ah(async (_req, res) => {
   const s = await sitePayload();
   const name = s.name || "本站";
   res.type("html").set("Cache-Control", "public, max-age=600").send(legalPage(`${name} 隐私政策`, `
