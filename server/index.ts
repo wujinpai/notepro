@@ -869,7 +869,7 @@ app.get(["/rss.xml", "/api/rss.xml"], ah(async (req, res) => {
     return `    <item>\n      <title>${title}</title>\n      <link>${esc(link)}</link>\n      <guid isPermaLink="true">${esc(link)}</guid>\n      <pubDate>${new Date(n.created_at).toUTCString()}</pubDate>\n      <description>${esc(n.content.slice(0, 500))}</description>\n    </item>`;
   }).join("\n");
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n    <title>${esc(s.name)}</title>\n    <link>${esc(origin)}</link>\n    <description>${esc(s.description)}</description>\n    <language>zh-CN</language>\n${items}\n</channel></rss>`;
-  res.type("application/rss+xml; charset=utf-8").set("Cache-Control", "public, max-age=600").send(xml);
+  res.type("text/xml; charset=utf-8").set("Content-Disposition", "inline").set("Cache-Control", "public, max-age=600").send(xml);
 }));
 
 // ---------- sitemap / robots ----------
