@@ -115,16 +115,22 @@ export async function sendEmailCode(email: string, purpose: string): Promise<{ o
   return { ok: true };
 }
 
+// 单个验证码最多允许输错 5 次：超过后该码作废（防暴力枚举）
+export const EMAIL_CODE_MAX_ATTEMPTS = 5;
 export async function verifyEmailCode(email: string, purpose: string, code: string): Promise<boolean> {
   const rows = (await must(
-    getDb().from("email_codes").select("id")
+    getDb().from("email_codes").select("id,code_hash,attempts")
       .eq("email", email).eq("purpose", purpose)
-      .eq("code_hash", sha256(`${email}|${purpose}|${code}`))
       .eq("consumed", 0).gt("expires_at", Date.now())
       .order("id", { ascending: false }).limit(1),
-  )) as { id: number }[];
+  )) as { id: number; code_hash: string; attempts: number }[];
   const row = rows[0];
   if (!row) return false;
+  if (Number(row.attempts || 0) >= EMAIL_CODE_MAX_ATTEMPTS) return false;
+  if (row.code_hash !== sha256(`${email}|${purpose}|${code}`)) {
+    await must(getDb().from("email_codes").update({ attempts: Number(row.attempts || 0) + 1 }).eq("id", row.id));
+    return false;
+  }
   await must(getDb().from("email_codes").update({ consumed: 1 }).eq("id", row.id));
   return true;
 }

@@ -117,6 +117,7 @@ function CodeBox({ onSend, busy, left, label }: { onSend: () => void; busy: bool
 function BindEmailModal({ user, onClose, onDone }: { user: UserInfo; onClose: () => void; onDone: () => void }) {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
+  const [curPw, setCurPw] = useState("");
   const [ticket, setTicket] = useState("");
   const [sliderOpen, setSliderOpen] = useState(false);
   const pendingRef = useRef<((t: string) => void) | null>(null);
@@ -146,14 +147,15 @@ function BindEmailModal({ user, onClose, onDone }: { user: UserInfo; onClose: ()
     });
   };
   const bind = async () => {
-    try { await api.post("/api/me/bind-email", { email: email.trim(), code: code.trim() }); setMsg("邮箱已更新"); onDone(); }
+    try { await api.post("/api/me/bind-email", { email: email.trim(), code: code.trim(), currentPassword: curPw }); setMsg("邮箱已更新"); onDone(); }
     catch (e) { setMsg((e as Error).message); }
   };
   return (
     <>
     <Modal title={user.email ? "换绑邮箱" : "绑定邮箱"} onClose={onClose}>
-      <p className="muted tiny">当前邮箱：{user.email || "未绑定"}。只需验证新邮箱的验证码即可完成{user.email ? "换绑" : "绑定"}，无需输入当前密码。</p>
+      <p className="muted tiny">当前邮箱：{user.email || "未绑定"}。{user.hasPassword ? "换绑需验证当前密码与新邮箱验证码；换绑成功后会向旧邮箱发送通知，并下线其他设备的登录。" : "验证新邮箱的验证码即可完成绑定。"}</p>
       <div className="form">
+        {user.hasPassword && <label>当前密码<input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} placeholder="请输入当前密码" autoComplete="current-password" /></label>}
         <label>新邮箱<input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="新邮箱地址" /></label>
         <label>新邮箱验证码
           <span className="code-row">
@@ -170,9 +172,11 @@ function BindEmailModal({ user, onClose, onDone }: { user: UserInfo; onClose: ()
   );
 }
 
-function ChangePwModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+function ChangePwModal({ user, onClose, onDone }: { user: UserInfo; onClose: () => void; onDone: () => void }) {
   const [pwCode, setPwCode] = useState("");
   const [newPw, setNewPw] = useState("");
+  const [curPw, setCurPw] = useState("");
+  const [showPw, setShowPw] = useState(false);
   const [pwTicket, setPwTicket] = useState("");
   const [pwSliderOpen, setPwSliderOpen] = useState(false);
   const pwPendingRef = useRef<((t: string) => void) | null>(null);
@@ -202,21 +206,28 @@ function ChangePwModal({ onClose, onDone }: { onClose: () => void; onDone: () =>
     });
   };
   const changePw = async () => {
-    try { await api.post("/api/me/change-password", { code: pwCode.trim(), newPassword: newPw }); setPwMsg("密码已修改，其他设备需重新登录"); onDone(); }
+    try { await api.post("/api/me/change-password", { code: pwCode.trim(), newPassword: newPw, currentPassword: curPw }); setPwMsg("密码已修改，其他设备需重新登录"); onDone(); }
     catch (e) { setPwMsg((e as Error).message); }
   };
   return (
     <>
     <Modal title="修改密码" onClose={onClose}>
-      <p className="muted tiny">通过邮箱验证码修改，不需要记得原密码。</p>
+      <p className="muted tiny">{user.hasPassword ? "修改密码需验证当前密码与邮箱验证码；修改后其他设备需重新登录。" : "当前账号尚未设置密码：验证邮箱验证码即可设置新密码。"}</p>
       <div className="form">
+        {user.hasPassword && <label>当前密码<input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} placeholder="请输入当前密码" autoComplete="current-password" /></label>}
         <label>邮箱验证码
           <span className="code-row">
             <input value={pwCode} onChange={(e) => setPwCode(e.target.value)} placeholder="6 位验证码" inputMode="numeric" />
             <CodeBox onSend={() => void sendPwCode()} busy={false} left={pwLeft} label="发送验证码" />
           </span>
         </label>
-        <label>新密码<input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="至少 6 位" /></label>
+        <label>新密码
+          <span className="code-row">
+            <input type={showPw ? "text" : "password"} value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="至少 8 位，含字母和数字" autoComplete="new-password" />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowPw(!showPw)}>{showPw ? "隐藏" : "显示"}</button>
+          </span>
+        </label>
+        {newPw && <PwStrength pw={newPw} />}
       </div>
       {pwMsg && <p className="ok-text">{pwMsg}</p>}
       <button className="btn btn-primary btn-block" onClick={() => void changePw()}>修改密码</button>
@@ -226,8 +237,28 @@ function ChangePwModal({ onClose, onDone }: { onClose: () => void; onDone: () =>
   );
 }
 
+export function pwScore(pw: string): { score: number; label: string } {
+  let sc = 0;
+  if (pw.length >= 8) sc++;
+  if (pw.length >= 12) sc++;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) sc++;
+  if (/\d/.test(pw)) sc++;
+  if (/[^a-zA-Z0-9]/.test(pw)) sc++;
+  const score = Math.min(4, sc);
+  return { score, label: ["太弱", "较弱", "一般", "较强", "很强"][score] };
+}
+export function PwStrength({ pw }: { pw: string }) {
+  const { score, label } = pwScore(pw);
+  return (
+    <div className="pw-strength" aria-live="polite">
+      <span className={`pw-bar pw-${score}`}><i style={{ width: `${(score + 1) * 20}%` }} /></span>
+      <span className="muted tiny">强度：{label}{pw.length < 8 ? "（至少 8 位）" : ""}</span>
+    </div>
+  );
+}
+
 function SecurityTab({ user, refreshUser }: { user: UserInfo; refreshUser: () => void }) {
-  const [dialog, setDialog] = useState<"bind" | "pw" | null>(null);
+  const [dialog, setDialog] = useState<"bind" | "pw" | "delete" | null>(null);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
 
   const loadSessions = useCallback(() => {
@@ -252,7 +283,7 @@ function SecurityTab({ user, refreshUser }: { user: UserInfo; refreshUser: () =>
         <div className="session-row">
           <div>
             <strong>密码</strong>
-            <div className="muted tiny">通过邮箱验证码修改，不需要记得原密码</div>
+            <div className="muted tiny">{user.hasPassword ? "需验证当前密码与邮箱验证码" : "验证邮箱验证码后设置密码"}</div>
           </div>
           <button className="btn btn-ghost btn-sm" disabled={!user.email} title={user.email ? "" : "请先绑定邮箱"} onClick={() => setDialog("pw")}>修改密码</button>
         </div>
@@ -272,9 +303,67 @@ function SecurityTab({ user, refreshUser }: { user: UserInfo; refreshUser: () =>
         ))}
         {sessions.length > 1 && <button className="btn btn-ghost" onClick={() => void killOthers()}>下线其他全部设备</button>}
       </div>
+
+      <div className="panel">
+        <h3>数据与账号</h3>
+        <div className="session-row">
+          <div>
+            <strong>导出我的数据</strong>
+            <div className="muted tiny">下载 JSON，包含笔记、评论、私信和通知</div>
+          </div>
+          <a className="btn btn-ghost btn-sm" href="/api/me/export" download>导出数据</a>
+        </div>
+        <div className="session-row">
+          <div>
+            <strong>注销账号</strong>
+            <div className="muted tiny">将永久删除账号及全部笔记、评论、私信，无法恢复</div>
+          </div>
+          <button className="btn btn-danger btn-sm" onClick={() => setDialog("delete")}>注销账号</button>
+        </div>
+      </div>
+      {dialog === "delete" && <DeleteAccountModal user={user} onClose={() => setDialog(null)} />}
       {dialog === "bind" && <BindEmailModal user={user} onClose={() => setDialog(null)} onDone={refreshUser} />}
-      {dialog === "pw" && <ChangePwModal onClose={() => setDialog(null)} onDone={loadSessions} />}
+      {dialog === "pw" && <ChangePwModal user={user} onClose={() => setDialog(null)} onDone={loadSessions} />}
     </div>
+  );
+}
+
+function DeleteAccountModal({ user, onClose }: { user: UserInfo; onClose: () => void }) {
+  const [curPw, setCurPw] = useState("");
+  const [code, setCode] = useState("");
+  const [left, setLeft] = useState(0);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { const t = left > 0 ? setTimeout(() => setLeft(left - 1), 1000) : undefined; return () => clearTimeout(t); }, [left]);
+  const sendCode = async () => {
+    try { await api.post("/api/auth/send-code", { email: user.email, purpose: "reset" }); setLeft(60); setMsg("验证码已发送"); }
+    catch (e) { setMsg((e as Error).message); }
+  };
+  const doDelete = async () => {
+    const yes = await confirmDialog("注销后账号和所有数据将被永久删除，无法恢复。确定继续吗？", { confirmText: "永久注销", danger: true });
+    if (!yes) return;
+    try {
+      await api.post("/api/me/delete", { currentPassword: curPw, code: code.trim() });
+      location.href = "/";
+    } catch (e) { setMsg((e as Error).message); }
+  };
+  return (
+    <Modal title="注销账号" onClose={onClose}>
+      <p className="muted tiny">此操作不可恢复。{user.hasPassword ? "请输入当前密码确认身份。" : "请验证邮箱验证码确认身份。"}</p>
+      <div className="form">
+        {user.hasPassword ? (
+          <label>当前密码<input type="password" value={curPw} onChange={(e) => setCurPw(e.target.value)} autoComplete="current-password" /></label>
+        ) : (
+          <label>邮箱验证码
+            <span className="code-row">
+              <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" placeholder="6 位验证码" />
+              <button type="button" className="btn btn-ghost btn-sm" disabled={left > 0} onClick={() => void sendCode()}>{left > 0 ? `${left}s` : "发送验证码"}</button>
+            </span>
+          </label>
+        )}
+      </div>
+      {msg && <p className="ok-text">{msg}</p>}
+      <button className="btn btn-danger btn-block" onClick={() => void doDelete()}>确认注销账号</button>
+    </Modal>
   );
 }
 

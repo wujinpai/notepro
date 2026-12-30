@@ -85,6 +85,18 @@ export function syncFavicon(href: string): void {
   }
 }
 
+// 接口错误：保留服务端返回的 code（如 login_required），供页面区分同类失败
+export class ApiError extends Error {
+  code?: string;
+  status: number;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const r = await fetch(url, {
     method,
@@ -93,7 +105,9 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
     credentials: "same-origin",
   });
   const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!r.ok || data.ok === false) throw new Error(String(data.error || `请求失败（${r.status}）`));
+  if (!r.ok || data.ok === false) {
+    throw new ApiError(String(data.error || `请求失败（${r.status}）`), r.status, typeof data.code === "string" ? data.code : undefined);
+  }
   return data as T;
 }
 export const api = {

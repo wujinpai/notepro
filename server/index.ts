@@ -26,6 +26,50 @@ export const app = express();
 app.set("trust proxy", true);
 app.use(express.json({ limit: "2mb" }));
 
+// 安全响应头（所有响应统一带上）
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  next();
+});
+
+// 密码强度校验：至少 8 位，且不能是纯数字/纯字母/常见弱口令；返回错误文案，合格返回空串
+const WEAK_PASSWORDS = new Set(["12345678", "123456789", "1234567890", "password", "password1", "qwerty123", "abc12345", "11111111", "88888888", "iloveyou", "admin123", "a1234567"]);
+function passwordIssue(pw: string): string {
+  if (pw.length < 8) return "密码至少 8 位";
+  if (pw.length > 128) return "密码最多 128 位";
+  if (WEAK_PASSWORDS.has(pw.toLowerCase())) return "密码过于简单，请换一个";
+  const hasLetter = /[a-zA-Z]/.test(pw);
+  const hasDigit = /\d/.test(pw);
+  const hasOther = /[^a-zA-Z0-9]/.test(pw);
+  if (!hasLetter || (!hasDigit && !hasOther)) return "密码需同时包含字母和数字（或符号）";
+  if (/^(.)\1+$/.test(pw)) return "密码过于简单，请换一个";
+  return "";
+}
+
+// 站内通知：写入 notifications 表（失败只记日志，不影响主流程）
+async function notify(userId: number, type: string, opts: { actorId?: number; noteId?: number; commentId?: number; content?: string } = {}) {
+  try {
+    await must(getDb().from("notifications").insert({
+      user_id: userId, type,
+      actor_id: opts.actorId ?? null, note_id: opts.noteId ?? null, comment_id: opts.commentId ?? null,
+      content: (opts.content || "").slice(0, 200), created_at: Date.now(),
+    }));
+  } catch (e) { console.warn("[notify] failed:", (e as Error).message); }
+}
+
+// 后台操作日志
+async function logAdmin(adminId: number, action: string, targetType: string, targetId: number | null, detail = "") {
+  try {
+    await must(getDb().from("admin_logs").insert({
+      admin_id: adminId, action, target_type: targetType, target_id: targetId, detail: detail.slice(0, 200), created_at: Date.now(),
+    }));
+  } catch (e) { console.warn("[admin-log] failed:", (e as Error).message); }
+}
+
 // 异步路由统一包装：Express 4 不接 async handler 的 rejected promise，
 // 每个 async handler 都包一层 ah()，异常进统一错误中间件（文件末尾）。
 const ah = (fn: (req: Request, res: Response, next: NextFunction) => Promise<unknown>) =>
@@ -54,7 +98,9 @@ app.use((req, _res, next) => {
 });
 
 const ok = (res: Response, data: unknown = {}) => res.json({ ok: true, ...(data as object) });
-const fail = (res: Response, status: number, error: string) => res.status(status).json({ ok: false, error });
+// code 可选：给前端区分同类失败（如 login_required：笔记仅登录可见，引导去登录）
+const fail = (res: Response, status: number, error: string, code?: string) =>
+  res.status(status).json(code ? { ok: false, error, code } : { ok: false, error });
 
 // ---------- 站点公开信息 ----------
 // 上传开关/上限的纯函数版（从一次取回的 settings Map 里读，供 sitePayload 用，
@@ -184,7 +230,8 @@ app.post("/api/auth/register", rateLimit(20, 60_000, "register"), ah(async (req,
   const password = String(req.body?.password || "");
   if (!USERNAME_RE.test(username)) return fail(res, 400, "用户名需为 2-24 位（字母、数字、下划线或中文）");
   if (!EMAIL_RE.test(email)) return fail(res, 400, "邮箱格式不正确");
-  if (password.length < 6) return fail(res, 400, "密码至少 6 位");
+  const pwIssue = passwordIssue(password);
+  if (pwIssue) return fail(res, 400, pwIssue);
   if (await getUserByUsername(username)) return fail(res, 409, "用户名已被占用");
   if (await getUserByEmail(email)) return fail(res, 409, "该邮箱已被注册");
   if (!(await verifyEmailCode(email, "register", code))) return fail(res, 400, "邮箱验证码错误或已过期");
@@ -235,7 +282,8 @@ app.post("/api/auth/reset-password", rateLimit(20, 60_000, "reset"), ah(async (r
   const password = String(req.body?.password || "");
   if (!EMAIL_RE.test(email)) return fail(res, 400, "邮箱格式不正确");
   if (!code) return fail(res, 400, "请输入邮箱验证码");
-  if (password.length < 6) return fail(res, 400, "密码至少 6 位");
+  const pwIssue = passwordIssue(password);
+  if (pwIssue) return fail(res, 400, pwIssue);
   const user = await getUserByEmail(email);
   // 与发码口径一致：统一报错，不泄漏账号存在性
   if (!user || !(await verifyEmailCode(email, "reset", code))) return fail(res, 400, "邮箱验证码错误或已过期");
@@ -538,12 +586,27 @@ app.post("/api/me/bind-email", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
   const email = String(req.body?.email || "").trim().toLowerCase();
   const code = String(req.body?.code || "").trim();
+  const currentPassword = String(req.body?.currentPassword || "");
   if (!EMAIL_RE.test(email)) return fail(res, 400, "邮箱格式不正确");
-  // 换绑/绑定不验当前密码：登录态 + 滑块票发码 + 新邮箱验证码正确即可（与改密/找回的验证码口径一致）
+  // 已有密码的账号换绑邮箱必须验证当前密码（防会话被盗后改绑邮箱再重置密码）
+  if (u.password_hash && !verifyPassword(currentPassword, u.password_hash)) {
+    return fail(res, 400, "当前密码不正确");
+  }
   const other = await getUserByEmail(email);
   if (other && other.id !== u.id) return fail(res, 409, "该邮箱已被其他账号绑定");
   if (!(await verifyEmailCode(email, "bind", code))) return fail(res, 400, "邮箱验证码错误或已过期");
+  const oldEmail = u.email;
   await must(getDb().from("users").update({ email }).eq("id", u.id));
+  // 换绑成功后：向旧邮箱发一封安全通知（失败不影响主流程）
+  if (oldEmail && oldEmail !== email) {
+    const site = (await getSetting("site_name", "己素")) || "己素";
+    const t = new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" });
+    void sendMail(oldEmail, `${site} · 邮箱换绑通知`,
+      `你的 ${site} 账号（@${u.username}）的绑定邮箱已于 ${t} 更换为 ${maskEmail(email)}。如非本人操作，请立即登录并修改密码。`,
+    ).catch(() => undefined);
+  }
+  // 换绑后让其他会话失效，降低会话被盗后的持续风险
+  await destroyOtherSessions(u.id, req);
   ok(res, { user: publicUser((await getUserById(u.id))!, true) });
 }));
 
@@ -558,11 +621,85 @@ app.post("/api/me/change-password", requireAuth, ah(async (req, res) => {
   const u = authedUser(req);
   const code = String(req.body?.code || "").trim();
   const password = String(req.body?.newPassword || "");
+  const currentPassword = String(req.body?.currentPassword || "");
   if (!u.email) return fail(res, 400, "尚未绑定邮箱，请先绑定邮箱");
-  if (password.length < 6) return fail(res, 400, "密码至少 6 位");
+  const pwIssue = passwordIssue(password);
+  if (pwIssue) return fail(res, 400, pwIssue);
+  // 已有密码：必须验证当前密码；OAuth 无密码账号走「已登录 + 邮箱验证码」分支
+  if (u.password_hash) {
+    if (!verifyPassword(currentPassword, u.password_hash)) return fail(res, 400, "当前密码不正确");
+  }
   if (!(await verifyEmailCode(u.email, "changepw", code))) return fail(res, 400, "邮箱验证码错误或已过期");
   await must(getDb().from("users").update({ password_hash: hashPassword(password) }).eq("id", u.id));
   await destroyOtherSessions(u.id, req);
+  ok(res);
+}));
+
+// 数据导出：本人笔记、评论、私信、通知等（JSON 下载）
+app.get("/api/me/export", requireAuth, ah(async (req, res) => {
+  const u = authedUser(req);
+  const [notes, comments, notifs] = await Promise.all([
+    must(getDb().from("notes").select("*").eq("user_id", u.id)),
+    must(getDb().from("comments").select("*").eq("user_id", u.id)),
+    must(getDb().from("notifications").select("*").eq("user_id", u.id)),
+  ]);
+  const threads = (await must(getDb().from("dm_threads").select("*"))) as { id: number; user_a: number; user_b: number }[];
+  const myThreadIds = threads.filter((t) => t.user_a === u.id || t.user_b === u.id).map((t) => t.id);
+  const dms = myThreadIds.length
+    ? await must(getDb().from("dm_messages").select("*").in("thread_id", myThreadIds))
+    : [];
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="notepro-export-${u.username}.json"`);
+  res.send(JSON.stringify({
+    exportedAt: Date.now(),
+    user: publicUser(u, true),
+    notes, comments, notifications: notifs, dmMessages: dms,
+  }, null, 2));
+}));
+
+// 账号注销：验证当前密码（无密码账号需提供邮箱验证码），级联清理本人数据
+app.post("/api/me/delete", requireAuth, rateLimit(10, 60_000, "self-delete"), ah(async (req, res) => {
+  const u = authedUser(req);
+  const currentPassword = String(req.body?.currentPassword || "");
+  const code = String(req.body?.code || "").trim();
+  if (u.role === "admin") {
+    const admins = (await must(getDb().from("users").select("id").eq("role", "admin").limit(2))) as { id: number }[];
+    if (admins.length <= 1) return fail(res, 400, "你是唯一的管理员，请先设置其他管理员再注销");
+  }
+  if (u.password_hash) {
+    if (!verifyPassword(currentPassword, u.password_hash)) return fail(res, 400, "当前密码不正确");
+  } else {
+    if (!u.email || !(await verifyEmailCode(u.email, "reset", code))) return fail(res, 400, "邮箱验证码错误或已过期");
+  }
+  const userNotes = (await must(getDb().from("notes").select("id,content").eq("user_id", u.id))) as { id: number; content: string }[];
+  const noteIds = userNotes.map((n) => n.id);
+  const noteImgUrls = userNotes.flatMap((n) => imgbedUrlsOf(n.content));
+  if (noteIds.length) await must(getDb().from("comments").delete().in("note_id", noteIds));
+  await must(getDb().from("comments").delete().eq("user_id", u.id));
+  await must(getDb().from("notifications").delete().eq("user_id", u.id));
+  await must(getDb().from("notifications").delete().eq("actor_id", u.id));
+  await must(getDb().from("notes").delete().eq("user_id", u.id));
+  const threads = (await must(getDb().from("dm_threads").select("id,user_a,user_b"))) as { id: number; user_a: number; user_b: number }[];
+  const threadIds = threads.filter((t) => t.user_a === u.id || t.user_b === u.id).map((t) => t.id);
+  if (threadIds.length) {
+    await must(getDb().from("dm_messages").delete().in("thread_id", threadIds));
+    await must(getDb().from("dm_threads").delete().in("id", threadIds));
+  }
+  await must(getDb().from("dm_messages").delete().eq("sender_id", u.id));
+  await must(getDb().from("oauth_accounts").delete().eq("user_id", u.id));
+  await must(getDb().from("sessions").delete().eq("user_id", u.id));
+  await must(getDb().from("sso_codes").delete().eq("user_id", u.id));
+  if (u.email) await must(getDb().from("email_codes").delete().eq("email", u.email));
+  await must(getDb().from("invite_codes").update({ used_by: null }).eq("used_by", u.id));
+  const files = (await must(getDb().from("media").select("path").eq("user_id", u.id))) as { path: string }[];
+  await must(getDb().from("users").delete().eq("id", u.id));
+  const imgbedUrls = files.map((f) => f.path).filter((p) => p && !p.startsWith("/") && !p.startsWith("http")).map((p) => `${IMGBED_F_PREFIX}${p}`);
+  if (imgbedUrls.length) await deleteImgbedFiles(imgbedUrls);
+  const avatarKey = u.avatar ? blobKeyOf(u.avatar, AVATAR_PREFIX) : null;
+  if (avatarKey) await deleteBlobQuietly(`avatars/${avatarKey}`);
+  await must(getDb().from("media").delete().eq("user_id", u.id));
+  if (noteImgUrls.length) await cleanupOrphanedImages(noteImgUrls);
+  clearSessionCookie(req, res);
   ok(res);
 }));
 
@@ -634,15 +771,19 @@ async function notesJson(rows: NoteRow[], withAuthor = true) {
 // 到期即失效：读路径一律过滤已过期笔记，不等清理任务删行（清理仍负责删行+图片）
 const isExpiredNote = (n: { expires_at: number | null }) => !!n.expires_at && n.expires_at <= Date.now();
 
-async function visibleNote(req: Request, n: NoteRow): Promise<boolean> {
-  if (isExpiredNote(n)) return false;
+// 访问判定：ok 可读；login_required 仅因未登录被挡（登录可见笔记，给前端引导登录）；denied 一律按不存在处理
+async function noteAccess(req: Request, n: NoteRow): Promise<"ok" | "login_required" | "denied"> {
+  if (isExpiredNote(n)) return "denied";
   const author = await getUserById(n.user_id);
-  if (!author || author.status !== "active") return false;
-  if (n.visibility === "public" && !n.archived) return true;
+  if (!author || author.status !== "active") return "denied";
+  if (n.visibility === "public" && !n.archived) return "ok";
   const me = await getSessionUser(req);
-  if (!me) return false;
-  if (n.visibility === "login" && !n.archived) return true;
-  return me.id === n.user_id || me.role === "admin";
+  if (!me) return n.visibility === "login" && !n.archived ? "login_required" : "denied";
+  if (n.visibility === "login" && !n.archived) return "ok";
+  return me.id === n.user_id || me.role === "admin" ? "ok" : "denied";
+}
+async function visibleNote(req: Request, n: NoteRow): Promise<boolean> {
+  return (await noteAccess(req, n)) === "ok";
 }
 
 app.get("/api/notes", ah(async (req, res) => {
@@ -680,19 +821,23 @@ app.get("/api/notes/:id", ah(async (req, res) => {
   // 到期清理顺带跑一次（fire-and-forget；无 PG 凭据时静默失败，不阻塞详情）
   void runExpiryCleanup().catch((e) => console.error("[expiry] failed:", (e as Error).message));
   const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
-  if (!n || !(await visibleNote(req, n))) return fail(res, 404, "笔记不存在或不可见");
+  const acc = n ? await noteAccess(req, n) : "denied";
+  if (!n || acc === "denied") return fail(res, 404, "笔记不存在或不可见");
+  if (acc === "login_required") return fail(res, 403, "这篇笔记仅登录用户可见", "login_required");
   // 真实渲染才计数：详情页请求带 ?view=1（编辑器等内部读取不带，不计入）
-  if (req.query.view === "1") bumpViews(n.id);
+  if (req.query.view === "1") bumpViews(req, n.id);
   ok(res, { note: (await notesJson([n]))[0] });
 }));
 
 // ---------- 浏览计数（只计数不追踪身份：不存 IP/UA/访客列表） ----------
 // 口径：详情真实渲染一次 +1；不去重刷新与爬虫，数据仅作趋势参考
-function bumpViews(noteId: number) {
+function bumpViews(req: Request, noteId: number) {
   try {
     const t = new Date();
     const day = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
-    void must(getDb().rpc("np_bump_views", { p_note_id: noteId, p_day: day })).catch(() => { /* ignore */ });
+    // 同一 (笔记, IP 哈希, 天) 只计一次；只存哈希，不存原始 IP
+    const ipHash = sha256(`view|${req.ip || ""}|${day}`).slice(0, 32);
+    void must(getDb().rpc("np_bump_views", { p_note_id: noteId, p_day: day, p_ip_hash: ipHash })).catch(() => { /* ignore */ });
   } catch { /* ignore */ }
 }
 
@@ -703,8 +848,27 @@ app.get("/api/public/notes/:id", ah(async (req, res) => {
   if (!n || isExpiredNote(n) || n.visibility !== "public" || n.archived || !author || author.status !== "active") {
     return fail(res, 404, "笔记不存在或不可见");
   }
-  if (req.query.view === "1") bumpViews(n.id);
+  if (req.query.view === "1") bumpViews(req, n.id);
   ok(res, { note: (await notesJson([n]))[0] });
+}));
+
+// ---------- RSS 订阅（公开笔记最新 50 篇） ----------
+app.get(["/rss.xml", "/api/rss.xml"], ah(async (req, res) => {
+  const origin = await siteOrigin(req);
+  const s = await sitePayload();
+  const rows = (await must(
+    getDb().from("notes").select("id,user_id,title,content,tags,created_at,updated_at,expires_at,visibility,archived")
+      .eq("visibility", "public").eq("archived", 0).order("created_at", { ascending: false }).limit(60),
+  )) as { id: number; user_id: number; title: string; content: string; tags: string; created_at: number; updated_at: number; expires_at: number | null }[];
+  const live = rows.filter((r) => !isExpiredNote(r)).slice(0, 50);
+  const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const items = live.map((n) => {
+    const link = `${origin}/n/${n.id}`;
+    const title = esc(n.title || n.content.slice(0, 30).replace(/\s+/g, " "));
+    return `    <item>\n      <title>${title}</title>\n      <link>${esc(link)}</link>\n      <guid isPermaLink="true">${esc(link)}</guid>\n      <pubDate>${new Date(n.created_at).toUTCString()}</pubDate>\n      <description>${esc(n.content.slice(0, 500))}</description>\n    </item>`;
+  }).join("\n");
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n    <title>${esc(s.name)}</title>\n    <link>${esc(origin)}</link>\n    <description>${esc(s.description)}</description>\n    <language>zh-CN</language>\n${items}\n</channel></rss>`;
+  res.type("application/rss+xml; charset=utf-8").set("Cache-Control", "public, max-age=600").send(xml);
 }));
 
 // ---------- sitemap / robots ----------
@@ -837,7 +1001,7 @@ app.get("/api/share/:token", ah(async (req, res) => {
       return ok(res, { note: gated });
     }
   }
-  if (req.query.view === "1") bumpViews(n.id);
+  if (req.query.view === "1") bumpViews(req, n.id);
   ok(res, { note: (await notesJson([n]))[0] });
 }));
 
@@ -851,7 +1015,9 @@ async function commentJson(c: CommentRow) {
 }
 app.get("/api/notes/:id/comments", ah(async (req, res) => {
   const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
-  if (!n || !(await visibleNote(req, n))) return fail(res, 404, "笔记不存在或不可见");
+  const acc = n ? await noteAccess(req, n) : "denied";
+  if (!n || acc === "denied") return fail(res, 404, "笔记不存在或不可见");
+  if (acc === "login_required") return fail(res, 403, "这篇笔记仅登录用户可见", "login_required");
   if (!n.allow_comments) return ok(res, { comments: [], total: 0, allowComments: false });
   const rows = (await must(
     getDb().from("comments").select("*").eq("note_id", n.id)
@@ -866,10 +1032,66 @@ app.post("/api/notes/:id/comments", requireAuth, rateLimit(30, 60_000, "comment"
   const content = String(req.body?.content || "").trim();
   if (!content) return fail(res, 400, "评论内容不能为空");
   if (content.length > 500) return fail(res, 400, "评论最多 500 字");
+  const me = authedUser(req);
   const c = (await must(
-    getDb().from("comments").insert({ note_id: n.id, user_id: authedUser(req).id, content, created_at: Date.now() }).select("*").single(),
+    getDb().from("comments").insert({ note_id: n.id, user_id: me.id, content, created_at: Date.now() }).select("*").single(),
   )) as CommentRow;
+  // 通知：笔记作者收到评论通知；正文里的 @username 提及也会通知被提及者（去重、不通知自己）
+  const notified = new Set<number>([me.id]);
+  if (n.user_id !== me.id) {
+    notified.add(n.user_id);
+    void notify(n.user_id, "comment", { actorId: me.id, noteId: n.id, commentId: c.id, content });
+  }
+  const mentions = [...new Set((content.match(/@([A-Za-z0-9_一-龥]{2,24})/g) || []).map((m) => m.slice(1)))].slice(0, 5);
+  for (const uname of mentions) {
+    const target = await getUserByUsername(uname);
+    if (!target || target.status !== "active" || notified.has(target.id)) continue;
+    notified.add(target.id);
+    void notify(target.id, "mention", { actorId: me.id, noteId: n.id, commentId: c.id, content });
+  }
   ok(res, { comment: await commentJson(c) });
+}));
+
+// ---------- 通知中心 ----------
+app.get("/api/notifications", requireAuth, ah(async (req, res) => {
+  const u = authedUser(req);
+  const rows = (await must(
+    getDb().from("notifications").select("*").eq("user_id", u.id).order("id", { ascending: false }).limit(50),
+  )) as { id: number; type: string; actor_id: number | null; note_id: number | null; comment_id: number | null; content: string; read_at: number | null; created_at: number }[];
+  const actorIds = [...new Set(rows.map((r) => r.actor_id).filter((x): x is number => !!x))];
+  const actors = actorIds.length
+    ? (await must(getDb().from("users").select("id,username,nickname,avatar").in("id", actorIds))) as { id: number; username: string; nickname: string; avatar: string }[]
+    : [];
+  const amap = new Map(actors.map((a) => [a.id, a]));
+  const noteIds = [...new Set(rows.map((r) => r.note_id).filter((x): x is number => !!x))];
+  const notes = noteIds.length
+    ? (await must(getDb().from("notes").select("id,title,content").in("id", noteIds))) as { id: number; title: string; content: string }[]
+    : [];
+  const nmap = new Map(notes.map((n) => [n.id, n]));
+  ok(res, {
+    notifications: rows.map((r) => {
+      const a = r.actor_id ? amap.get(r.actor_id) : null;
+      const n = r.note_id ? nmap.get(r.note_id) : null;
+      return {
+        id: r.id, type: r.type, content: r.content, read: !!r.read_at, createdAt: r.created_at,
+        noteId: r.note_id, commentId: r.comment_id,
+        noteTitle: n ? (n.title || n.content.slice(0, 24)) : "",
+        actor: a ? { id: a.id, username: a.username, nickname: a.nickname || a.username, avatar: a.avatar } : null,
+      };
+    }),
+    unread: rows.filter((r) => !r.read_at).length,
+  });
+}));
+app.get("/api/notifications/unread", requireAuth, ah(async (req, res) => {
+  const rows = (await must(getDb().from("notifications").select("id").eq("user_id", authedUser(req).id).is("read_at", null).limit(100))) as { id: number }[];
+  ok(res, { unread: rows.length });
+}));
+app.post("/api/notifications/read", requireAuth, ah(async (req, res) => {
+  const u = authedUser(req);
+  const id = Number(req.body?.id) || 0;
+  if (id > 0) await must(getDb().from("notifications").update({ read_at: Date.now() }).eq("id", id).eq("user_id", u.id));
+  else await must(getDb().from("notifications").update({ read_at: Date.now() }).eq("user_id", u.id).is("read_at", null));
+  ok(res);
 }));
 app.delete("/api/comments/:id", requireAuth, ah(async (req, res) => {
   const c = (await must(getDb().from("comments").select("*").eq("id", Number(req.params.id)).maybeSingle())) as CommentRow | null;
@@ -1065,6 +1287,9 @@ app.get("/api/admin/overview", requireAdmin, ah(async (_req, res) => {
 }));
 app.get("/api/admin/users", requireAdmin, ah(async (req, res) => {
   const q = String(req.query.q || "").trim();
+  const page = Math.max(1, Number(req.query.page || 1));
+  const size = Math.min(100, Math.max(1, Number(req.query.size || 30)));
+  const off = (page - 1) * size;
   let rows: UserRow[];
   if (q) {
     // builder 没有 or：用户名/昵称/邮箱三路 LIKE 后在 JS 里按 id 去重合并
@@ -1076,14 +1301,14 @@ app.get("/api/admin/users", requireAdmin, ah(async (req, res) => {
     ]);
     const seen = new Map<number, UserRow>();
     for (const r of [...(a as UserRow[]), ...(b as UserRow[]), ...(c as UserRow[])]) seen.set(r.id, r);
-    rows = [...seen.values()].sort((x, y) => y.id - x.id).slice(0, 200);
+    rows = [...seen.values()].sort((x, y) => y.id - x.id).slice(off, off + size);
   } else {
-    rows = (await must(getDb().from("users").select("*").order("id", { ascending: false }).limit(200))) as UserRow[];
+    rows = (await must(getDb().from("users").select("*").order("id", { ascending: false }).range(off, off + size - 1))) as UserRow[];
   }
   const binds = (await must(getDb().from("oauth_accounts").select("user_id,provider"))) as { user_id: number; provider: string }[];
   const map = new Map<number, string[]>();
   for (const b of binds) map.set(b.user_id, [...(map.get(b.user_id) || []), b.provider]);
-  ok(res, { users: rows.map((u) => ({ ...publicUser(u), emailFull: u.email, oauth: map.get(u.id) || [] })) });
+  ok(res, { users: rows.map((u) => ({ ...publicUser(u), emailFull: u.email, oauth: map.get(u.id) || [] })), page, size, hasMore: rows.length === size });
 }));
 app.patch("/api/admin/users/:id", requireAdmin, ah(async (req, res) => {
   const me = authedUser(req);
@@ -1104,6 +1329,7 @@ app.patch("/api/admin/users/:id", requireAdmin, ah(async (req, res) => {
     }
     await must(getDb().from("users").update({ role }).eq("id", target.id));
   }
+  await logAdmin(me.id, "update_user", "user", target.id, JSON.stringify(req.body || {}).slice(0, 100));
   ok(res, { user: publicUser((await getUserById(target.id))!) });
 }));
 app.delete("/api/admin/users/:id", requireAdmin, ah(async (req, res) => {
@@ -1132,6 +1358,8 @@ app.delete("/api/admin/users/:id", requireAdmin, ah(async (req, res) => {
   await must(getDb().from("oauth_accounts").delete().eq("user_id", target.id));
   await must(getDb().from("sessions").delete().eq("user_id", target.id));
   await must(getDb().from("sso_codes").delete().eq("user_id", target.id));
+  await must(getDb().from("notifications").delete().eq("user_id", target.id));
+  await must(getDb().from("notifications").delete().eq("actor_id", target.id));
   if (target.email) await must(getDb().from("email_codes").delete().eq("email", target.email));
   await must(getDb().from("invite_codes").update({ used_by: null }).eq("used_by", target.id));
   const files = (await must(getDb().from("media").select("path").eq("user_id", target.id))) as { path: string }[];
@@ -1148,17 +1376,39 @@ app.delete("/api/admin/users/:id", requireAdmin, ah(async (req, res) => {
   await must(getDb().from("media").delete().eq("user_id", target.id));
   // 笔记正文里的图片：笔记已删，无其他引用时连图床文件一起清
   if (noteImgUrls.length) await cleanupOrphanedImages(noteImgUrls);
+  await logAdmin(me.id, "delete_user", "user", target.id, `@${target.username}`);
   ok(res);
 }));
-app.get("/api/admin/notes", requireAdmin, ah(async (_req, res) => {
-  const rows = (await must(getDb().from("notes").select("*").order("created_at", { ascending: false }).limit(200))) as NoteRow[];
-  ok(res, { notes: await notesJson(rows) });
+app.get("/api/admin/notes", requireAdmin, ah(async (req, res) => {
+  const page = Math.max(1, Number(req.query.page || 1));
+  const size = Math.min(100, Math.max(1, Number(req.query.size || 30)));
+  const rows = (await must(getDb().from("notes").select("*").order("created_at", { ascending: false })
+    .range((page - 1) * size, page * size - 1))) as NoteRow[];
+  ok(res, { notes: await notesJson(rows), page, size, hasMore: rows.length === size });
 }));
 app.post("/api/admin/notes/:id/takedown", requireAdmin, ah(async (req, res) => {
+  const me = authedUser(req);
   const n = (await must(getDb().from("notes").select("*").eq("id", Number(req.params.id)).maybeSingle())) as NoteRow | null;
   if (!n) return fail(res, 404, "笔记不存在");
   await must(getDb().from("notes").update({ visibility: "private" }).eq("id", n.id));
+  const reason = String(req.body?.reason || "").trim().slice(0, 100);
+  await notify(n.user_id, "takedown", { noteId: n.id, content: reason ? `你的笔记已被管理员下架（改为私密）：${reason}` : "你的笔记已被管理员下架（改为私密）" });
+  await logAdmin(me.id, "takedown_note", "note", n.id, reason);
   ok(res);
+}));
+// 后台操作日志
+app.get("/api/admin/logs", requireAdmin, ah(async (req, res) => {
+  const page = Math.max(1, Number(req.query.page || 1));
+  const size = Math.min(100, Math.max(1, Number(req.query.size || 30)));
+  const rows = (await must(getDb().from("admin_logs").select("*").order("id", { ascending: false })
+    .range((page - 1) * size, page * size - 1))) as { id: number; admin_id: number; action: string; target_type: string; target_id: number | null; detail: string; created_at: number }[];
+  const ids = [...new Set(rows.map((r) => r.admin_id))];
+  const admins = ids.length ? (await must(getDb().from("users").select("id,username,nickname").in("id", ids))) as { id: number; username: string; nickname: string }[] : [];
+  const amap = new Map(admins.map((a) => [a.id, a]));
+  ok(res, {
+    logs: rows.map((r) => ({ ...r, admin: amap.get(r.admin_id)?.nickname || amap.get(r.admin_id)?.username || `#${r.admin_id}` })),
+    page, size, hasMore: rows.length === size,
+  });
 }));
 // 到期清理手动触发：同步跑一次并返回被删笔记数（孤儿图片一并清理）
 app.post("/api/admin/expire", requireAdmin, ah(async (_req, res) => {
@@ -1645,10 +1895,58 @@ app.get("/favicon.ico", ah(async (_req, res) => {
   res.redirect(302, DEFAULT_ICON);
 }));
 
+// 注册协议勾选指向的静态说明页（服务端直出，不依赖前端路由）
+const legalPage = (title: string, body: string) => `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" /><title>${title}</title>
+<style>body{max-width:760px;margin:0 auto;padding:28px 20px 60px;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.8;color:#202124;background:#fff}
+h1{font-size:22px;margin-bottom:6px}h2{font-size:16px;margin:22px 0 6px}p,li{font-size:14px;color:#3c4043}ul{padding-left:20px}
+a{color:#1a73e8;text-decoration:none}.back{display:inline-block;margin-top:24px;font-size:14px}</style></head>
+<body><h1>${title}</h1>${body}<a class="back" href="/">← 返回首页</a></body></html>`;
+
+app.get("/terms", ah(async (_req, res) => {
+  const s = await sitePayload();
+  const name = s.name || "本站";
+  res.type("html").set("Cache-Control", "public, max-age=600").send(legalPage(`${name} 用户协议`, `
+<p>欢迎使用 ${name}。注册或使用账号即表示你同意以下约定。</p>
+<h2>一、账号</h2>
+<ul><li>请使用真实可用的邮箱注册，并妥善保管账号与密码；因个人保管不善造成的损失由本人承担。</li>
+<li>账号仅限本人使用，不得出借、转让或用于违法用途。</li></ul>
+<h2>二、内容规范</h2>
+<ul><li>你对自己发布的笔记、评论、图片等内容负责，应确保拥有相应权利。</li>
+<li>禁止发布违法违规、侵权、广告垃圾、恶意攻击他人的内容；平台有权对违规内容作隐藏、下架处理。</li></ul>
+<h2>三、隐私与数据</h2>
+<ul><li>我们仅收集提供服务所必需的信息（邮箱、用户名、登录会话等），不会出售你的个人信息。</li>
+<li>你可以在用户中心导出自己的数据，或注销账号；注销后相关数据将被删除且不可恢复。</li></ul>
+<h2>四、服务变更</h2>
+<p>平台可能因维护或升级调整功能，并会尽量提前告知。如不同意变更，可停止使用并注销账号。</p>`));
+}));
+
+app.get("/privacy", ah(async (_req, res) => {
+  const s = await sitePayload();
+  const name = s.name || "本站";
+  res.type("html").set("Cache-Control", "public, max-age=600").send(legalPage(`${name} 隐私政策`, `
+<p>本政策说明 ${name} 如何收集、使用和保护你的信息。</p>
+<h2>一、我们收集的信息</h2>
+<ul><li>账号信息：用户名、昵称、邮箱、加密后的密码（不可逆哈希，不保存明文）。</li>
+<li>内容信息：你发布的笔记、评论、上传的图片与私信。</li>
+<li>登录信息：会话令牌（仅保存哈希）、登录设备与 IP，用于安全校验与登录设备管理。</li>
+<li>访问统计：浏览计数按「笔记 + IP 哈希 + 日期」去重，仅保存哈希，不保存原始 IP。</li></ul>
+<h2>二、信息的使用</h2>
+<ul><li>用于登录验证、邮箱验证码、安全提醒（如换绑邮箱通知）和内容展示。</li>
+<li>不会将你的个人信息出售或提供给第三方，法律法规另有规定的除外。</li></ul>
+<h2>三、你的权利</h2>
+<ul><li>你可以在用户中心查看、修改个人资料，导出自己的数据，或注销账号。</li>
+<li>注销后，账号及其笔记、评论、私信、通知将被删除且无法恢复。</li></ul>
+<h2>四、联系我们</h2>
+<p>如对隐私处理有疑问，可通过站内私信联系管理员。</p>`));
+}));
+
 const PUBLIC_DIR = join(process.cwd(), "dist", "public");
 if (existsSync(PUBLIC_DIR)) {
   // index:false 关掉静态目录直出首页：所有 HTML 统一经 renderIndex 注入站点信息，
   // 第一帧就是后台设置的站点名/Logo/标签图标，不再先闪默认「己素」与蓝 N，也省一次 /api/site 往返
+  // Vite 构建产物带内容哈希：/assets/ 下长缓存 immutable；其余静态文件短缓存
+  app.use("/assets", express.static(join(PUBLIC_DIR, "assets"), { maxAge: "365d", immutable: true, index: false, fallthrough: false }));
   app.use(express.static(PUBLIC_DIR, { maxAge: "1h", index: false }));
   let indexCache: string | null = null;
   const escHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

@@ -145,6 +145,7 @@ export const EXPORT_TABLES = [
   "users", "oauth_accounts", "email_codes", "slider_challenges", "word_challenges",
   "tickets", "sessions", "notes", "comments", "media", "settings", "invite_codes",
   "dm_threads", "dm_messages", "visits", "site_views", "sso_codes", "rate_limits",
+  "notifications", "note_view_dedup", "admin_logs",
 ] as const;
 
 // 全表 select，返回 { 表名: 行数组 }。下载路由直接 JSON 序列化。

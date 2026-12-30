@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, bootSite, cacheSite, syncFavicon, applyAccent, DEFAULT_ICON, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
-import { AuthDialog, Avatar, ChatIcon, ConfirmHost, GithubIcon, MoonIcon, PenIcon, SearchIcon, SunIcon, alertDialog } from "./components";
+import { AuthDialog, Avatar, BellIcon, ChatIcon, ConfirmHost, GithubIcon, MoonIcon, PenIcon, SearchIcon, SunIcon, alertDialog } from "./components";
 import { HomePage, NoteDetail, SiteDrawer } from "./pages-home";
 import { UserProfilePage } from "./pages-user";
 import { SharePage } from "./pages-share";
 import { EditorPage } from "./pages-editor";
 import { MePage } from "./pages-me";
 import { DmPage } from "./pages-dm";
+import { NotificationsPage } from "./pages-notifications";
 
 function useTheme() {
   const [theme, setTheme] = useState<"light" | "dark">(() => {
@@ -65,7 +66,7 @@ function clearHomeScroll() {
   try { sessionStorage.removeItem(HOME_SCROLL_KEY); } catch { /* ignore */ }
 }
 function pathIsHome(p: string): boolean {
-  return !/^\/note\/\d+$/.test(p) && p !== "/edit" && !/^\/edit\/\d+$/.test(p) && !p.startsWith("/me") && !p.startsWith("/admin") && !/^\/user\/[\w.-]+$/.test(p);
+  return !/^\/note\/\d+$/.test(p) && p !== "/edit" && !/^\/edit\/\d+$/.test(p) && !p.startsWith("/me") && !p.startsWith("/admin") && !p.startsWith("/notifications") && !/^\/user\/[\w.-]+$/.test(p);
 }
 
 // 旧哈希路由兼容：首次加载时把挂在根路径下的旧地址（#note/123、#me、#admin 等）
@@ -88,6 +89,7 @@ function redirectLegacyHash(): void {
     path === "me/notes" ||
     path === "me/accounts" ||
     path === "me/security" ||
+    path === "notifications" ||
     path === "admin" ||
     path === "dm" ||
     /^dm\/\d+$/.test(path) ||
@@ -111,6 +113,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const [dmUnread, setDmUnread] = useState(0);
+  const [notifUnread, setNotifUnread] = useState(0);
   const [route, setRoute] = useState(location.pathname);
   const [editNote, setEditNote] = useState<NoteInfo | null>(null);
   const [editLoaded, setEditLoaded] = useState(false);
@@ -153,14 +156,18 @@ export default function App() {
     api.get<{ days: Record<string, number> }>(`/api/calendar?month=${calMonth}`).then((d) => setCalDays(d.days)).catch(() => setCalDays({}));
   }, [calMonth]);
   useEffect(() => { loadNav(); }, [loadNav, user]);
-  // 私信未读数轮询（登录后）：顶栏红点
+  // 私信 / 通知未读数轮询（登录后）：顶栏红点
   useEffect(() => {
-    if (!user) { setDmUnread(0); return; }
+    if (!user) { setDmUnread(0); setNotifUnread(0); return; }
     let dead = false;
     const poll = async () => {
       try {
         const d = await api.get<{ unread: number }>("/api/dm/unread");
         if (!dead) setDmUnread(d.unread);
+      } catch { /* ignore */ }
+      try {
+        const d = await api.get<{ unread: number }>("/api/notifications/unread");
+        if (!dead) setNotifUnread(d.unread);
       } catch { /* ignore */ }
     };
     void poll();
@@ -296,8 +303,9 @@ export default function App() {
   const isMe = route.startsWith("/me");
   const isAdmin = route.startsWith("/admin");
   const isDm = route === "/dm" || route.startsWith("/dm/");
+  const isNotif = route === "/notifications";
   const userMatch = route.match(/^\/user\/([\w.-]+)$/);
-  const isHome = !noteId && !isEdit && !isMe && !isAdmin && !isDm && !userMatch;
+  const isHome = !noteId && !isEdit && !isMe && !isAdmin && !isDm && !isNotif && !userMatch;
 
   // 信息流「评论」：已登录直达详情评论区；游客先弹登录框，登录后自动续跳
   const openComment = (n: NoteInfo) => {
@@ -381,6 +389,10 @@ export default function App() {
           <button className="icon-btn theme-btn" onClick={toggle} title={theme === "dark" ? "切换到白天" : "切换到夜晚"} aria-label="切换主题">{theme === "dark" ? <SunIcon /> : <MoonIcon />}</button>
           {user ? (
             <>
+              <button className="icon-btn notif-btn" onClick={() => go("/notifications")} aria-label="通知" title="通知">
+                <BellIcon />
+                {notifUnread > 0 && <span className="dm-dot">{notifUnread > 99 ? "99+" : notifUnread}</span>}
+              </button>
               <button className="icon-btn dm-btn" onClick={() => go("/dm")} aria-label="私信" title="私信">
                 <ChatIcon />
                 {dmUnread > 0 && <span className="dm-dot">{dmUnread > 99 ? "99+" : dmUnread}</span>}
@@ -395,6 +407,7 @@ export default function App() {
                 {menuOpen && (
                   <div className="user-menu">
                     <button onClick={() => { setMenuOpen(false); go("/me"); }}>用户中心</button>
+                    <button onClick={() => { setMenuOpen(false); go("/notifications"); }}>通知中心{notifUnread > 0 ? `（${notifUnread > 99 ? "99+" : notifUnread}）` : ""}</button>
                     <button onClick={() => { setMenuOpen(false); go("/me/notes"); }}>我的笔记</button>
                     <button onClick={() => { setMenuOpen(false); void logout(); }}>退出登录</button>
                   </div>
@@ -424,6 +437,8 @@ export default function App() {
         {/* 管理后台已并入用户中心，/admin 深链直接落到用户中心的「管理后台」标签，不留死链 */}
         {isAdmin ? (
           !authReady ? <div className="empty">加载中…</div> : user ? <MePage user={user} site={site} refreshUser={refreshUser} onEditNote={openEdit} onOpenNote={openNote} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
+        ) : isNotif ? (
+          !authReady ? <div className="empty">加载中…</div> : user ? <NotificationsPage user={user} onOpenNote={(nid, cid) => { if (cid) setCommentFocus(nid); go(`/note/${nid}`); }} onUnreadChange={setNotifUnread} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
         ) : isDm ? (
           !authReady ? <div className="empty">加载中…</div> : user ? <DmPage user={user} onUnreadChange={setDmUnread} /> : <div className="empty">请先登录。<button className="text-btn" onClick={() => setAuthOpen(true)}>去登录</button></div>
         ) : isMe ? (

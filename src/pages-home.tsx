@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, fmtExpiry, fmtTime, type CommentInfo, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
+import { ApiError, api, fmtExpiry, fmtTime, type CommentInfo, type NoteInfo, type SiteInfo, type UserInfo } from "./api";
 import { Avatar, Lightbox, LocationBadge, NoteCard, PlaneIcon, SearchIcon, ShareDialog, WeatherBadge, confirmDialog, imageHit, useNow } from "./components";
 import { renderMarkdown, renderMarkdownTextOnly } from "./md";
 
@@ -416,12 +416,36 @@ export function NoteDetail({ noteId, user, site, onBack, onEdit, onDeleted, focu
 }) {
   const [note, setNote] = useState<NoteInfo | null>(null);
   const [error, setError] = useState("");
+  const [loginRequired, setLoginRequired] = useState(false);
   const [lb, setLb] = useState<{ images: string[]; index: number } | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  // 登录态变化（游客点「登录查看」登录成功）后重新拉取，留在本页直接看正文
   useEffect(() => {
-    api.get<{ note: NoteInfo }>(`/api/notes/${noteId}?view=1`).then((d) => setNote(d.note)).catch((e) => setError((e as Error).message));
-  }, [noteId]);
+    let dead = false;
+    setError(""); setLoginRequired(false); setNote(null);
+    api.get<{ note: NoteInfo }>(`/api/notes/${noteId}?view=1`)
+      .then((d) => { if (!dead) setNote(d.note); })
+      .catch((e) => {
+        if (dead) return;
+        if (e instanceof ApiError && e.code === "login_required") setLoginRequired(true);
+        else setError((e as Error).message);
+      });
+    return () => { dead = true; };
+  }, [noteId, user?.id]);
   const now = useNow(!!note?.expiresAt);
+  if (loginRequired) {
+    return (
+      <div className="empty gate-box">
+        <div className="gate-ico" aria-hidden="true">🔒</div>
+        <h2 className="gate-title">这篇笔记仅登录用户可见</h2>
+        <p className="muted">登录后即可查看完整内容。</p>
+        <div className="gate-acts">
+          <button className="btn btn-primary" onClick={onAuthRequest}>登录查看</button>
+          <button className="text-btn" onClick={onBack}>返回列表</button>
+        </div>
+      </div>
+    );
+  }
   if (error) return <div className="empty">{error}。<button className="text-btn" onClick={onBack}>返回</button></div>;
   if (!note) return <div className="empty">加载中…</div>;
   const mine = user && (user.id === note.userId || user.role === "admin");

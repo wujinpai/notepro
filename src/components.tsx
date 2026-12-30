@@ -64,6 +64,15 @@ export function ChatIcon() {
   );
 }
 
+export function BellIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" {...line}>
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    </svg>
+  );
+}
+
 export function BubbleIcon() {
   return (
     <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" focusable="false" {...line}>
@@ -442,6 +451,31 @@ function useCountdown() {
 }
 
 // ---------- 登录 / 注册 / 忘记密码弹窗 ----------
+const WEAK_PW = new Set(["12345678","123456789","1234567890","password","password1","qwerty123","abc12345","11111111","88888888","a1234567","admin123","iloveyou","00000000","123123123"]);
+function pwProblem(pw: string): string {
+  if (pw.length < 8) return "密码至少 8 位";
+  if (pw.length > 128) return "密码最多 128 位";
+  if (WEAK_PW.has(pw.toLowerCase())) return "密码过于常见，请换一个";
+  if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) return "密码需同时包含字母和数字";
+  return "";
+}
+export function PwStrength({ pw }: { pw: string }) {
+  let sc = 0;
+  if (pw.length >= 8) sc++;
+  if (pw.length >= 12) sc++;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) sc++;
+  if (/\d/.test(pw)) sc++;
+  if (/[^a-zA-Z0-9]/.test(pw)) sc++;
+  const score = Math.min(4, sc);
+  const label = ["太弱", "较弱", "一般", "较强", "很强"][score];
+  return (
+    <div className="pw-strength" aria-live="polite">
+      <span className={`pw-bar pw-${score}`}><i style={{ width: `${(score + 1) * 20}%` }} /></span>
+      <span className="muted tiny">强度：{label}{pw.length < 8 ? "（至少 8 位）" : ""}</span>
+    </div>
+  );
+}
+
 export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClose: () => void; onAuthed: (u: UserInfo) => void }) {
   const [mode, setMode] = useState<"login" | "register" | "reset">("login");
   const [ticket, setTicket] = useState("");
@@ -451,6 +485,9 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
   const [busy, setBusy] = useState(false);
   const [account, setAccount] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [agree, setAgree] = useState(false);
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -497,11 +534,15 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError("请填写正确的邮箱"); return; }
       if (site.inviteOnly && !inviteCode.trim()) { setError("请输入邀请码"); return; }
       if (!code.trim()) { setError("请输入邮箱验证码"); return; }
-      if (password.length < 6) { setError("密码至少 6 位"); return; }
+      const pi = pwProblem(password);
+      if (pi) { setError(pi); return; }
+      if (password !== confirmPw) { setError("两次输入的密码不一致"); return; }
+      if (!agree) { setError("请先阅读并同意用户协议与隐私政策"); return; }
     } else {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError("请填写正确的邮箱"); return; }
       if (!code.trim()) { setError("请输入邮箱验证码"); return; }
-      if (password.length < 6) { setError("密码至少 6 位"); return; }
+      const pi = pwProblem(password);
+      if (pi) { setError(pi); return; }
     }
     withTicket((t) => {
       if (mode === "login") {
@@ -538,7 +579,12 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
       {mode === "login" && (
         <div className="form">
           <label>用户名或邮箱<input value={account} onChange={(e) => setAccount(e.target.value)} placeholder="用户名或邮箱" autoComplete="username" /></label>
-          <label>密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="密码" autoComplete="current-password" /></label>
+          <label>密码
+            <span className="code-row">
+              <input type={showPw ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="密码" autoComplete="current-password" />
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowPw(!showPw)}>{showPw ? "隐藏" : "显示"}</button>
+            </span>
+          </label>
         </div>
       )}
       {mode === "register" && (
@@ -554,7 +600,18 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
               <button type="button" className="btn btn-ghost" disabled={cd.left > 0 || busy} onClick={() => sendCode("register")}>{cd.left > 0 ? `${cd.left}s` : "发送验证码"}</button>
             </span>
           </label>
-          <label>密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="至少 6 位" autoComplete="new-password" /></label>
+          <label>密码
+            <span className="code-row">
+              <input type={showPw ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="至少 8 位，含字母和数字" autoComplete="new-password" />
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowPw(!showPw)}>{showPw ? "隐藏" : "显示"}</button>
+            </span>
+          </label>
+          {password && <PwStrength pw={password} />}
+          <label>确认密码<input type={showPw ? "text" : "password"} value={confirmPw} onChange={(e) => setConfirmPw(e.target.value)} placeholder="再输入一次密码" autoComplete="new-password" /></label>
+          <label className="agree-row">
+            <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />
+            <span className="tiny">我已阅读并同意 <a href="/terms" target="_blank" rel="noreferrer">用户协议</a> 与 <a href="/privacy" target="_blank" rel="noreferrer">隐私政策</a></span>
+          </label>
         </div>
       )}
       {mode === "reset" && (
@@ -566,7 +623,13 @@ export function AuthDialog({ site, onClose, onAuthed }: { site: SiteInfo; onClos
               <button type="button" className="btn btn-ghost" disabled={cd.left > 0 || busy} onClick={() => sendCode("reset")}>{cd.left > 0 ? `${cd.left}s` : "发送验证码"}</button>
             </span>
           </label>
-          <label>新密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="至少 6 位" autoComplete="new-password" /></label>
+          <label>新密码
+            <span className="code-row">
+              <input type={showPw ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="至少 8 位，含字母和数字" autoComplete="new-password" />
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowPw(!showPw)}>{showPw ? "隐藏" : "显示"}</button>
+            </span>
+          </label>
+          {password && <PwStrength pw={password} />}
         </div>
       )}
 
